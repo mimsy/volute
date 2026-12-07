@@ -26,6 +26,7 @@ import {
   resolveApiKey,
   withDeadline,
 } from "../ai-service.js";
+import { loadMergedEnv } from "../config/env.js";
 import { getDb } from "../db.js";
 import { resolveMindDir } from "../mind/registry.js";
 import { mindHistory } from "../schema.js";
@@ -384,13 +385,24 @@ function recordBackgroundCost(costUsd: number | null): void {
   }
 }
 
+/**
+ * The Gemini API key an antigravity mind's summaries fall back to when it has no OAuth
+ * login: the same sources, in the same order, as the mind's own process sees (mind-manager
+ * injection over its env.json), so a mind that runs on its own key is summarized by it too.
+ */
+export async function antigravityApiKey(mind: string): Promise<string | undefined> {
+  return (
+    (await resolveApiKey("google")) ??
+    process.env.GEMINI_API_KEY ??
+    loadMergedEnv(mind).GEMINI_API_KEY
+  );
+}
+
 const defaultDeps: CompleteAsMindDeps = {
   modelFor: mindModelId,
   withModel: aiCompleteModelOutcome,
-  withAntigravity: async (mind, system, user, model) => {
-    const apiKey = (await resolveApiKey("google")) ?? process.env.GEMINI_API_KEY;
-    return completeWithAntigravity(mind, system, user, model, apiKey);
-  },
+  withAntigravity: async (mind, system, user, model) =>
+    completeWithAntigravity(mind, system, user, model, await antigravityApiKey(mind)),
   recordCost: recordBackgroundCost,
   overCap: isOverCap,
   // The completion carries its own abort deadline; this is the backstop around the whole attempt.

@@ -24,11 +24,7 @@ import {
   saveProviderConfig,
   setEnabledModels,
 } from "../../lib/ai-service.js";
-import {
-  ANTIGRAVITY_PROVIDER_ID,
-  isAgyAvailable,
-  saveAntigravityModels,
-} from "../../lib/antigravity-catalog.js";
+import { ANTIGRAVITY_PROVIDER_ID, isAgyAvailable } from "../../lib/antigravity-catalog.js";
 import { getSpiritName, readGlobalConfig, writeGlobalConfig } from "../../lib/config/setup.js";
 import {
   deleteSystemsConfig,
@@ -393,7 +389,7 @@ const app = new Hono<AuthEnv>()
     if (!key) return c.json({ error: "No key available" }, 404);
     return c.json({ key });
   })
-  .get("/ai/providers", requireAdmin, (c) => {
+  .get("/ai/providers", requireAdmin, async (c) => {
     const allProviders = getBuiltinProviders();
     const oauthMap = new Map(
       builtinProviders()
@@ -442,27 +438,11 @@ const app = new Hono<AuthEnv>()
       configured: Boolean(agyConfig?.cli || agyConfig?.apiKey),
       authMethod: agyConfig?.cli ? "cli" : agyConfig?.apiKey ? "api_key" : null,
       cli: true,
-      cliAvailable: isAgyAvailable(),
+      cliAvailable: await isAgyAvailable(),
     });
 
     return c.json(result);
   })
-  .post(
-    "/ai/antigravity-models",
-    zValidator(
-      "json",
-      z.object({
-        models: z
-          .array(z.object({ value: z.string().min(1), name: z.string().optional() }))
-          .max(100),
-      }),
-    ),
-    (c) => {
-      const { models } = c.req.valid("json");
-      saveAntigravityModels(models);
-      return c.json({ ok: true });
-    },
-  )
   .get("/ai/models", requireAdmin, async (c) => {
     const models = await getAvailableModels();
     const enabled = new Set(getEnabledModels());

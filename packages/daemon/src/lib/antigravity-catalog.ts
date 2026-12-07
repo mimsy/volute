@@ -1,6 +1,13 @@
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import {
+  constants,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { access } from "node:fs/promises";
+import { delimiter, resolve } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { getBaseName, mindDir, voluteSystemDir } from "./mind/registry.js";
 
@@ -43,17 +50,33 @@ function catalogCachePath(): string {
   return resolve(voluteSystemDir(), "antigravity-models.json");
 }
 
-/** Whether the `agy` CLI binary is available on PATH. */
-export function isAgyAvailable(): boolean {
-  try {
-    execFileSync(process.platform === "win32" ? "where" : "which", ["agy"], {
-      stdio: "ignore",
-      timeout: 3000,
-    });
-    return true;
-  } catch {
-    return false;
+const AGY_CHECK_TTL_MS = 60_000;
+let agyCheck: { at: number; path: string | undefined; result: Promise<boolean> } | undefined;
+
+async function findAgyOnPath(path: string): Promise<boolean> {
+  for (const dir of path.split(delimiter)) {
+    if (!dir) continue;
+    try {
+      await access(resolve(dir, "agy"), constants.X_OK);
+      return true;
+    } catch {
+      // Not in this directory
+    }
   }
+  return false;
+}
+
+/**
+ * Whether the `agy` CLI binary is available on PATH. Async and cached for a minute: this
+ * runs on every summary completion and on request paths, where a synchronous `which`
+ * would stall the event loop for every mind.
+ */
+export function isAgyAvailable(): Promise<boolean> {
+  const path = process.env.PATH;
+  if (!agyCheck || agyCheck.path !== path || Date.now() - agyCheck.at >= AGY_CHECK_TTL_MS) {
+    agyCheck = { at: Date.now(), path, result: findAgyOnPath(path ?? "") };
+  }
+  return agyCheck.result;
 }
 
 /** Return Antigravity models from the cached live discovery file, falling back to curated defaults. */
@@ -81,20 +104,31 @@ export function findAntigravityModel(bareId: string): Model<Api> | undefined {
   return getAntigravityModels().find((m) => m.id === bareId);
 }
 
-/** Persist live model options reported by `agy acp` so Settings & pickers stay current. */
+/**
+ * Merge live model options reported by `agy acp` into the catalog so Settings & pickers
+ * stay current. Adds and renames, never removes: accounts differ in what they offer, and
+ * a model one mind's account lacks may be the one another mind runs on.
+ */
 export function saveAntigravityModels(options: Array<{ value: string; name?: string }>): void {
-  const seen = new Set<string>();
-  const entries: StoredModelEntry[] = [];
+  const current = getAntigravityModels();
+  const byId = new Map<string, StoredModelEntry>(
+    current.map((m) => [m.id, { id: m.id, name: m.name, contextWindow: m.contextWindow }]),
+  );
+  let changed = false;
   for (const opt of options) {
-    if (!opt?.value || seen.has(opt.value)) continue;
-    seen.add(opt.value);
-    entries.push({
+    if (!opt?.value) continue;
+    const name = opt.name?.trim() || opt.value;
+    const existing = byId.get(opt.value);
+    if (existing?.name === name) continue;
+    byId.set(opt.value, {
       id: opt.value,
-      name: opt.name?.trim() || opt.value,
-      contextWindow: 1_048_576,
+      name,
+      contextWindow: existing?.contextWindow ?? 1_048_576,
     });
+    changed = true;
   }
-  if (entries.length === 0) return;
+  if (!changed) return;
+  const entries = [...byId.values()];
   try {
     const dir = voluteSystemDir();
     mkdirSync(dir, { recursive: true });

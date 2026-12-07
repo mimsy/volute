@@ -178,11 +178,12 @@ describe("antigravity template helpers", () => {
         await import(resolve(composedDir, "src/lib/tail-log.ts"));
 
       const store = createSessionStore(dir);
-      store.save("main", "sess-123", true, 1_700_000_000_000);
+      store.save("main", "sess-123", true, 1_700_000_000_000, "hash-1");
       assert.deepEqual(store.load("main"), {
         sessionId: "sess-123",
         committed: true,
         lastActivityAt: 1_700_000_000_000,
+        promptHash: "hash-1",
       });
 
       const archivedAt = store.archive("main");

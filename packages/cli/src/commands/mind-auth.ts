@@ -1,5 +1,4 @@
 import { spawn } from "node:child_process";
-import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { command } from "../lib/command.js";
 
@@ -11,14 +10,13 @@ const cmd = command({
   async run({ args }) {
     const name = args.name!;
     const { findMind, getBaseName, mindDir } = await import("@volute/daemon/lib/mind/registry.js");
-    const { chownMindDir, isIsolationEnabled, wrapForIsolation } = await import(
+    const { isIsolationEnabled, mindFileOwner, wrapForIsolation } = await import(
       "@volute/daemon/lib/mind/isolation.js"
     );
+    const { ensureMindDir } = await import("@volute/daemon/lib/mind/mind-file-write.js");
+    const { buildMindBaseEnv } = await import("@volute/daemon/lib/util/mind-env.js");
     const { isAgyAvailable, ANTIGRAVITY_PROVIDER_ID } = await import(
       "@volute/daemon/lib/antigravity-catalog.js"
-    );
-    const { getAiConfig, getEnabledModels, saveProviderConfig, setEnabledModels } = await import(
-      "@volute/daemon/lib/ai-service.js"
     );
 
     const entry = await findMind(name);
@@ -32,7 +30,7 @@ const cmd = command({
       );
       process.exit(1);
     }
-    if (!isAgyAvailable()) {
+    if (!(await isAgyAvailable())) {
       console.error(
         "The `agy` (Antigravity) CLI was not found on PATH. Install Antigravity CLI first.",
       );
@@ -41,11 +39,9 @@ const cmd = command({
 
     const baseName = await getBaseName(name);
     const baseDir = mindDir(baseName);
-    const geminiDir = resolve(baseDir, ".mind", "gemini");
-    mkdirSync(geminiDir, { recursive: true, mode: 0o700 });
-    if (isIsolationEnabled()) {
-      await chownMindDir(resolve(baseDir, ".mind"), baseName);
-    }
+    // Through the mind-file walk, not a bare mkdir: on a system install this runs as root
+    // in a tree the mind can plant links in.
+    const geminiDir = await ensureMindDir(baseDir, ".mind/gemini", await mindFileOwner(baseName));
 
     let spawnCmd = "agy";
     let spawnArgs = ["acp", "--login", "--gemini-dir", geminiDir];
@@ -53,8 +49,10 @@ const cmd = command({
       [spawnCmd, spawnArgs] = await wrapForIsolation(spawnCmd, spawnArgs, baseName);
     }
 
+    // agy runs in the mind's home with the mind's own state dir, so it gets the mind
+    // allowlist — never the invoking (often root) shell's environment.
     const env: NodeJS.ProcessEnv = {
-      ...process.env,
+      ...buildMindBaseEnv(),
       AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
     };
     if (isIsolationEnabled()) {
@@ -78,17 +76,38 @@ const cmd = command({
       process.exit(code);
     }
 
-    // Ensure the synthetic `antigravity` provider is enabled in global AI config so UI pickers stay in sync.
-    const ai = getAiConfig();
-    if (!ai?.providers[ANTIGRAVITY_PROVIDER_ID]) {
-      saveProviderConfig(ANTIGRAVITY_PROVIDER_ID, { cli: true });
-    }
-    const enabled = getEnabledModels();
-    if (!enabled.some((m) => m.startsWith(`${ANTIGRAVITY_PROVIDER_ID}:`))) {
-      setEnabledModels([...enabled, `${ANTIGRAVITY_PROVIDER_ID}:gemini-4-neon`]);
-    }
-
     console.log(`\nAuthenticated Antigravity for "${baseName}".`);
+
+    // Make sure the `antigravity` provider and one of its models are enabled, so pickers
+    // offer it. Through the daemon, which owns the global AI config.
+    try {
+      const { daemonFetch } = await import("../lib/daemon-client.js");
+      const call = async (path: string, body?: unknown) => {
+        const res = await daemonFetch(`/api/v1/system/ai/${path}`, {
+          ...(body !== undefined && {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      };
+      const providers = (await call("providers")) as { id: string; configured: boolean }[];
+      if (!providers.some((p) => p.id === ANTIGRAVITY_PROVIDER_ID && p.configured)) {
+        await call(`providers/${ANTIGRAVITY_PROVIDER_ID}`, { cli: true });
+      }
+      const models = (await call("models")) as { qualifiedId: string; enabled: boolean }[];
+      const enabled = models.filter((m) => m.enabled).map((m) => m.qualifiedId);
+      if (!enabled.some((m) => m.startsWith(`${ANTIGRAVITY_PROVIDER_ID}:`))) {
+        await call("models", { models: [...enabled, `${ANTIGRAVITY_PROVIDER_ID}:gemini-4-neon`] });
+      }
+    } catch (err) {
+      console.error(
+        `Could not enable the Antigravity provider (${(err as Error).message}). ` +
+          "Enable it under Settings → AI once the daemon is running.",
+      );
+    }
   },
 });
 

@@ -329,7 +329,7 @@ export async function missingCredentialWarning(
   const provider = providerForMindTemplate(template, model);
   if (!provider) return null; // provider undeterminable — don't warn on the unverifiable
   if (provider === ANTIGRAVITY_PROVIDER_ID) {
-    if (!isAgyAvailable()) {
+    if (!(await isAgyAvailable())) {
       return (
         `The \`agy\` (Antigravity) CLI was not found on PATH, so ${mindName} cannot run until ` +
         `Antigravity CLI is installed.`

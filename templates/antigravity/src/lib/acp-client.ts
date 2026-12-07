@@ -142,11 +142,17 @@ export async function startAgyClient(opts: AgyProcessOptions): Promise<AgyClient
   );
   const connection: ClientConnection = app.connect(stream);
 
-  await connection.agent.request("initialize", {
-    protocolVersion: PROTOCOL_VERSION,
-    clientCapabilities: {},
-    clientInfo: { name: "volute-antigravity", version: "0.1.0" },
-  });
+  try {
+    await connection.agent.request("initialize", {
+      protocolVersion: PROTOCOL_VERSION,
+      clientCapabilities: {},
+      clientInfo: { name: "volute-antigravity", version: "0.1.0" },
+    });
+  } catch (err) {
+    connection.close();
+    child.kill("SIGTERM");
+    throw err;
+  }
 
   async function withApiKeyFallback<T>(fn: () => Promise<T>): Promise<T> {
     try {

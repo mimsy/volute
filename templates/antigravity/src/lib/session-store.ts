@@ -17,6 +17,8 @@ export type SessionRecord = {
   committed: boolean;
   /** Epoch ms when the session last finished a turn (for cold-reset calculations). */
   lastActivityAt?: number;
+  /** Hash of the system prompt the session was created with. */
+  promptHash?: string;
 };
 
 export function lostRealContext(record: SessionRecord | undefined): boolean {
@@ -25,7 +27,13 @@ export function lostRealContext(record: SessionRecord | undefined): boolean {
 
 export type SessionStore = {
   load(name: string): SessionRecord | undefined;
-  save(name: string, sessionId: string, committed?: boolean, lastActivityAt?: number): void;
+  save(
+    name: string,
+    sessionId: string,
+    committed?: boolean,
+    lastActivityAt?: number,
+    promptHash?: string,
+  ): void;
   delete(name: string): void;
   archive(name: string): number | null;
   latestArchivedAt(name: string): number | null;
@@ -46,6 +54,7 @@ export function createSessionStore(sessionsDir: string): SessionStore {
           sessionId: data.sessionId,
           committed: data.committed === true,
           lastActivityAt: typeof data.lastActivityAt === "number" ? data.lastActivityAt : undefined,
+          promptHash: typeof data.promptHash === "string" ? data.promptHash : undefined,
         };
       } catch (err: unknown) {
         if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return undefined;
@@ -57,9 +66,18 @@ export function createSessionStore(sessionsDir: string): SessionStore {
       }
     },
 
-    save(name: string, sessionId: string, committed = false, lastActivityAt = Date.now()) {
+    save(
+      name: string,
+      sessionId: string,
+      committed = false,
+      lastActivityAt = Date.now(),
+      promptHash?: string,
+    ) {
       mkdirSync(sessionsDir, { recursive: true });
-      writeFileSync(filePath(name), JSON.stringify({ sessionId, committed, lastActivityAt }));
+      writeFileSync(
+        filePath(name),
+        JSON.stringify({ sessionId, committed, lastActivityAt, promptHash }),
+      );
     },
 
     delete(name: string) {

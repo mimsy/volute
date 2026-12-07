@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { resolve as resolvePath } from "node:path";
 import type { McpServer, SessionUpdate } from "@agentclientprotocol/sdk/unstable";
 import { type AgyClient, isAuthRequiredError, startAgyClient } from "./lib/acp-client.js";
@@ -104,6 +105,8 @@ type AgySession = {
   consecutiveRotations: number;
   committed: boolean;
   identityWatcher: { check(): string | null } | null;
+  /** Hash of the system prompt this session was created with (agy never reloads it). */
+  promptHash: string | null;
   pendingIdentityNotice: string | null;
   /** Suppress replayed notifications while `session/load` is running. */
   replaying: boolean;
@@ -153,23 +156,8 @@ function emit(
   return filtered ? daemonEmit(filtered) : Promise.resolve();
 }
 
-function reportAvailableModels(models: Array<{ value: string; name?: string }>): void {
-  const port = process.env.VOLUTE_DAEMON_PORT;
-  const mind = process.env.VOLUTE_MIND;
-  const token = process.env.VOLUTE_MIND_TOKEN;
-  if (!port || !mind || !token || models.length === 0) return;
-  fetch(`http://127.0.0.1:${port}/api/v1/system/ai/antigravity-models`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`,
-      Origin: `http://127.0.0.1:${port}`,
-    },
-    body: JSON.stringify({ models }),
-    signal: AbortSignal.timeout(3000),
-  }).catch(() => {
-    // Best-effort catalog refresh
-  });
+function hashPrompt(prompt: string): string {
+  return createHash("sha256").update(prompt).digest("hex");
 }
 
 export function createMind(options: {
@@ -211,7 +199,6 @@ export function createMind(options: {
 
   let systemPrompt = options.loadSystemPrompt();
   let authNoticed = false;
-  let modelsReported = false;
   let shuttingDown = false;
 
   // --- Subagents (config-driven MCP server) ---
@@ -374,7 +361,9 @@ export function createMind(options: {
       warn("mind", "failed to reload system prompt, keeping last good copy:", err);
     }
     session.identityWatcher = createIdentityNotice(options.cwd, {
-      sessionIdleMinutes: idleMinutes,
+      // 0, not `idleMinutes`: an idle resume reattaches the same agy session and its
+      // prompt, so the notice must not name it as a boundary that loads the edit.
+      sessionIdleMinutes: 0,
       mechanicsDoc: { file: "GEMINI.md", staleLine: "restarts you immediately" },
       baseline: snap,
     });
@@ -492,17 +481,6 @@ export function createMind(options: {
     sessionId: string,
     configOptions?: Array<{ id: string; currentValue?: string; options?: unknown }>,
   ): Promise<void> {
-    if (!modelsReported && Array.isArray(configOptions)) {
-      const modelOpt = configOptions.find((o) => o.id === "model");
-      const optsList = (
-        modelOpt as { options?: Array<{ value: string; name?: string }> } | undefined
-      )?.options;
-      if (Array.isArray(optsList) && optsList.length > 0) {
-        modelsReported = true;
-        reportAvailableModels(optsList);
-      }
-    }
-
     if (targetModel) {
       const current = configOptions?.find((o) => o.id === "model")?.currentValue;
       if (current !== targetModel) {
@@ -562,10 +540,36 @@ export function createMind(options: {
       sandbox: useSandbox,
       onUpdate: (u) => handleUpdate(session, u),
     });
+    try {
+      await attachSession(session, agy);
+    } catch (err) {
+      // A client that never became the session's own (most often: not signed in yet) is
+      // otherwise an orphaned `agy acp` process per failed message.
+      if (session.client !== agy) await agy.close().catch(() => {});
+      throw err;
+    }
+  }
 
+  async function attachSession(session: AgySession, agy: AgyClient): Promise<void> {
     const mcpServers = mcpServersFor(session.name);
     const stored = isEphemeral(session.name) ? undefined : sessionStore.load(session.name);
-    const resumeId = session.sessionId ?? stored?.sessionId ?? null;
+    let resumeId = session.sessionId ?? stored?.sessionId ?? null;
+
+    // agy fixes a session's system prompt at session/new, so a resumed session keeps the
+    // identity it started with. A restart is the boundary a mind asks for to load an
+    // identity edit: when the prompt has changed since this session's was sent, start a
+    // fresh session seeded from the tail instead of resuming the old prompt.
+    if (resumeId && session.startupSource === "resume") {
+      const prompt = refreshSystemPrompt(session);
+      if (session.promptHash && session.promptHash !== hashPrompt(prompt)) {
+        log("mind", `session "${session.name}": identity changed since it began, starting fresh`);
+        sessionStore.archive(session.name);
+        session.sessionId = null;
+        session.committed = false;
+        resumeId = null;
+        newModelContext(session);
+      }
+    }
 
     if (resumeId) {
       try {
@@ -603,10 +607,7 @@ export function createMind(options: {
           }
         }
       } catch (err) {
-        if (isAuthRequiredError(err)) {
-          await agy.close().catch(() => {});
-          throw err;
-        }
+        if (isAuthRequiredError(err)) throw err;
         warn(
           "mind",
           `session "${session.name}": resume failed for ${resumeId}, starting fresh:`,
@@ -647,8 +648,9 @@ export function createMind(options: {
     });
     session.client = agy;
     session.sessionId = created.sessionId;
+    session.promptHash = hashPrompt(prompt);
     if (!isEphemeral(session.name)) {
-      sessionStore.save(session.name, created.sessionId, false);
+      sessionStore.save(session.name, created.sessionId, false, Date.now(), session.promptHash);
     }
     await applyConfigOptions(
       agy,
@@ -803,7 +805,13 @@ export function createMind(options: {
       session.lastActivityAt = Date.now();
 
       if (!isEphemeral(session.name)) {
-        sessionStore.save(session.name, sessionId, true, session.lastActivityAt);
+        sessionStore.save(
+          session.name,
+          sessionId,
+          true,
+          session.lastActivityAt,
+          session.promptHash ?? undefined,
+        );
       }
 
       if (session.turnThinking) {
@@ -930,6 +938,7 @@ export function createMind(options: {
       consecutiveRotations: 0,
       committed: stored?.committed === true,
       identityWatcher: null,
+      promptHash: stored?.promptHash ?? null,
       pendingIdentityNotice: null,
       replaying: false,
       turnThinking: "",
