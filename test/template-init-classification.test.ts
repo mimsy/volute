@@ -35,7 +35,7 @@ import {
   sha256,
 } from "../packages/daemon/src/lib/template/template.js";
 
-const TEMPLATES = ["claude", "pi", "codex"] as const;
+const TEMPLATES = ["claude", "pi", "codex", "antigravity"] as const;
 
 /**
  * The pre-#900 `notices.ts` — the exact bytes every mind created before 0.58.0
@@ -77,6 +77,7 @@ const EXPECTED: Record<string, "identity" | "infrastructure"> = {
   "CLAUDE.md": "identity",
   "MINDS.md": "identity",
   "AGENTS.md": "identity",
+  "GEMINI.md": "identity",
   "memory/journal/.gitkeep": "identity",
   "memory/dreams/.gitkeep": "identity",
   ".config/prompts.json": "identity",

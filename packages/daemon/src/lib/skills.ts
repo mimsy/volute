@@ -335,17 +335,20 @@ const TEMPLATE_SKILLS_DIR: Record<string, string> = {
   claude: ".claude/skills",
   pi: ".pi/skills",
   codex: ".agents/skills",
+  antigravity: ".agents/skills",
 };
 
 /**
  * The template a mind's home/ is laid out for, from its mechanics-doc marker:
- * home/AGENTS.md → codex, home/MINDS.md → pi, home/CLAUDE.md → claude. Undefined
- * when there is no marker. This is what the *disk* says — it can disagree with the
- * registry's `template` after a switch that never reached home/.
+ * home/AGENTS.md → codex, home/GEMINI.md → antigravity, home/MINDS.md → pi,
+ * home/CLAUDE.md → claude. Undefined when there is no marker. This is what the
+ * *disk* says — it can disagree with the registry's `template` after a switch
+ * that never reached home/.
  */
 export function detectHomeTemplate(dir: string): string | undefined {
   const home = resolve(dir, "home");
   if (existsSync(join(home, "AGENTS.md"))) return "codex";
+  if (existsSync(join(home, "GEMINI.md"))) return "antigravity";
   if (existsSync(join(home, "MINDS.md"))) return "pi";
   if (existsSync(join(home, "CLAUDE.md"))) return "claude";
   return undefined;

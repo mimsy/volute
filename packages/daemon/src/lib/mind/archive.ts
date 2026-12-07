@@ -113,6 +113,7 @@ const EXCLUDED_DIRS = new Set([
  */
 const EXCLUDED_PATHS = [
   ".mind/tmp",
+  ".mind/gemini",
   "home/.claude/.credentials.json",
   ".mind/pi-agent/auth.json",
   "home/.npm",
@@ -240,7 +241,7 @@ const SESSION_PATHS = [
  * sessions fresh on the new host — the same as a claude mind exported without
  * sessions.
  */
-const MIND_SESSION_PATHS = [".mind/pi-sessions", ".mind/codex-sessions"];
+const MIND_SESSION_PATHS = [".mind/pi-sessions", ".mind/codex-sessions", ".mind/agy-sessions"];
 
 /** `.gitignore` rules and zip entry names both speak forward slashes. */
 function toPosix(relPath: string): string {

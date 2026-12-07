@@ -49,6 +49,7 @@ export type UsageTokens = {
 const TEMPLATE_PROVIDER: Record<string, string> = {
   claude: "anthropic",
   codex: "openai",
+  antigravity: "antigravity",
 };
 
 /**
@@ -59,10 +60,12 @@ const TEMPLATE_DEFAULT_MODEL: Record<string, string> = {
   claude: "claude-opus-4-6",
   codex: "gpt-5.4",
   pi: "openrouter:moonshotai/kimi-k2.5",
+  antigravity: "gemini-4-neon",
 };
 
 /** Whether the catalog knows this provider — the test for "is this prefix really a provider?". */
 function isKnownProvider(provider: string): boolean {
+  if (provider === "antigravity") return true;
   return (getBuiltinModels(provider as never) as unknown[]).length > 0;
 }
 

@@ -45,6 +45,10 @@ export function applyThinkingLevel(
     // Codex always reasons; "off" just drops the override (defaults to medium).
     if (level === "off") delete config.reasoningEffort;
     else config.reasoningEffort = CODEX_EFFORT[level];
+  } else if (template === "antigravity") {
+    // Antigravity ACP thought_level supports low | medium | high | xhigh; "off" drops override.
+    if (level === "off") delete config.thinkingLevel;
+    else config.thinkingLevel = CLAUDE_EFFORT[level];
   } else {
     // Pi consumes the unified level directly.
     config.thinkingLevel = level;

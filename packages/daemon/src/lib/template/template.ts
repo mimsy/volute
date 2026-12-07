@@ -604,6 +604,7 @@ export const MECHANICS_DOCS: Record<string, string> = {
   claude: "CLAUDE.md",
   pi: "MINDS.md",
   codex: "AGENTS.md",
+  antigravity: "GEMINI.md",
 };
 
 /** Whether `template` is a known built-in template. */

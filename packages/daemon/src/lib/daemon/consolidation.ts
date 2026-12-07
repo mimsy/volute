@@ -23,6 +23,7 @@ import {
   BACKGROUND_COMPLETION_TIMEOUT_MS,
   type CompletionOptions,
   type CompletionOutcome,
+  resolveApiKey,
   withDeadline,
 } from "../ai-service.js";
 import { getDb } from "../db.js";
@@ -36,6 +37,7 @@ import {
   parseUtcDateTime,
   type TimerPeriod,
 } from "../util/period-keys.js";
+import { completeWithAntigravity } from "./antigravity-complete.js";
 import { getSpendBudget } from "./spend-budget.js";
 import { mindModelId } from "./usage-pricing.js";
 
@@ -351,6 +353,13 @@ export type CompleteAsMindDeps = {
     model: string,
     opts: CompletionOptions,
   ) => Promise<CompletionOutcome>;
+  /** Antigravity harness completion path (used when `model` is `antigravity:*`). */
+  withAntigravity?: (
+    mind: string,
+    system: string,
+    user: string,
+    model: string,
+  ) => Promise<CompletionOutcome>;
   /** Record what a summary cost. Background spend: never the mind's own cap (see spend-budget). */
   recordCost: (costUsd: number | null) => void;
   /** Whether the mind (or the install) has spent its cap for this period. */
@@ -378,6 +387,10 @@ function recordBackgroundCost(costUsd: number | null): void {
 const defaultDeps: CompleteAsMindDeps = {
   modelFor: mindModelId,
   withModel: aiCompleteModelOutcome,
+  withAntigravity: async (mind, system, user, model) => {
+    const apiKey = (await resolveApiKey("google")) ?? process.env.GEMINI_API_KEY;
+    return completeWithAntigravity(mind, system, user, model, apiKey);
+  },
   recordCost: recordBackgroundCost,
   overCap: isOverCap,
   // The completion carries its own abort deadline; this is the backstop around the whole attempt.
@@ -424,12 +437,14 @@ export async function completeAsMind(
 
   let costUsd: number | null | undefined;
   const out = await attempt(
-    deps.withModel(systemPrompt, userMessage, model, {
-      onCost: (c) => {
-        costUsd = c;
-        deps.recordCost(c);
-      },
-    }),
+    model.startsWith("antigravity:") && deps.withAntigravity
+      ? deps.withAntigravity(mind, systemPrompt, userMessage, model)
+      : deps.withModel(systemPrompt, userMessage, model, {
+          onCost: (c) => {
+            costUsd = c;
+            deps.recordCost(c);
+          },
+        }),
     deps.deadlineMs,
   );
   if (out.status === "ok") {

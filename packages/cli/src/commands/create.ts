@@ -6,7 +6,7 @@ const cmd = command({
   description: "Create a new mind (see 'volute seed create' for the recommended path)",
   args: [{ name: "name", required: true, description: "Name for the new mind" }],
   flags: {
-    template: { type: "string", description: "Template to use (claude, pi, codex)" },
+    template: { type: "string", description: "Template to use (claude, pi, codex, antigravity)" },
     model: { type: "string", description: "AI model to use" },
     skills: {
       type: "string",

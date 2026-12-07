@@ -16,6 +16,10 @@ const cmd = subcommands({
       description: "Create a new mind (see 'volute seed create' for the recommended path)",
       run: (args) => import("./create.js").then((m) => m.run(args)),
     },
+    auth: {
+      description: "Authenticate an Antigravity mind (`agy acp --login`)",
+      run: (args) => import("./mind-auth.js").then((m) => m.run(args)),
+    },
     start: {
       description: "Start a mind",
       run: (args) => import("./start.js").then((m) => m.run(args)),

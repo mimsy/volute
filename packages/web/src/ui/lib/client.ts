@@ -724,9 +724,11 @@ export type AiProvider = {
   oauth: boolean;
   oauthName?: string;
   configured: boolean;
-  authMethod: "api_key" | "oauth" | "env_var" | null;
+  authMethod: "api_key" | "oauth" | "env_var" | "cli" | null;
   oauthHealthy?: boolean;
   oauthError?: string;
+  cli?: boolean;
+  cliAvailable?: boolean;
 };
 
 export type AiModel = {
@@ -754,6 +756,10 @@ export function fetchAiModels(): Promise<AiModel[]> {
 
 export function saveProviderConfig(providerId: string, apiKey: string): Promise<void> {
   return put(`${V1}/system/ai/providers/${enc(providerId)}`, { apiKey });
+}
+
+export function enableCliProvider(providerId: string): Promise<void> {
+  return put(`${V1}/system/ai/providers/${enc(providerId)}`, { cli: true });
 }
 
 export function removeProviderConfig(providerId: string): Promise<void> {

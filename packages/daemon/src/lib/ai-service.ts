@@ -14,6 +14,13 @@ import {
   getBuiltinProviders,
 } from "@earendil-works/pi-ai/providers/all";
 import {
+  ANTIGRAVITY_PROVIDER_ID,
+  findAntigravityModel,
+  getAntigravityModels,
+  hasAntigravityOAuthFile,
+  isAgyAvailable,
+} from "./antigravity-catalog.js";
+import {
   type AiConfig,
   type AiProviderConfig,
   type CustomModel,
@@ -166,7 +173,7 @@ export async function getConfiguredProviders(): Promise<string[]> {
   if (ai) {
     for (const id of Object.keys(ai.providers)) {
       const p = ai.providers[id];
-      if (p.apiKey || p.oauth) configured.add(id);
+      if (p.apiKey || p.oauth || p.cli) configured.add(id);
     }
   }
 
@@ -258,16 +265,17 @@ export async function aiCompleteUserInvoked(
 function templateForProvider(provider: string): string {
   if (provider === "anthropic") return "claude";
   if (provider === "openai-codex") return "codex";
+  if (provider === ANTIGRAVITY_PROVIDER_ID) return "antigravity";
   return "pi";
 }
 
 /**
  * Whether a mind on `template` can call a model from `provider`. pi is the
- * multi-provider runtime and runs any of them (its own fallback is Anthropic);
- * claude and codex each run only their own provider.
+ * multi-provider runtime and runs any pi-ai provider (not antigravity, which is
+ * harness-backed via `agy`); claude, codex, and antigravity each run only their own.
  */
 export function templateCanRun(template: string, provider: string | undefined): boolean {
-  if (template === "pi") return true;
+  if (template === "pi") return provider !== ANTIGRAVITY_PROVIDER_ID;
   return provider !== undefined && templateForProvider(provider) === template;
 }
 
@@ -298,6 +306,7 @@ export function providerForMindTemplate(
 ): string | undefined {
   if (!template || template === "claude") return "anthropic";
   if (template === "codex") return "openai-codex";
+  if (template === "antigravity") return ANTIGRAVITY_PROVIDER_ID;
   if (model?.includes(":")) return model.split(":")[0];
   return undefined;
 }
@@ -319,6 +328,23 @@ export async function missingCredentialWarning(
 ): Promise<string | null> {
   const provider = providerForMindTemplate(template, model);
   if (!provider) return null; // provider undeterminable — don't warn on the unverifiable
+  if (provider === ANTIGRAVITY_PROVIDER_ID) {
+    if (!isAgyAvailable()) {
+      return (
+        `The \`agy\` (Antigravity) CLI was not found on PATH, so ${mindName} cannot run until ` +
+        `Antigravity CLI is installed.`
+      );
+    }
+    if (await hasAntigravityOAuthFile(mindName)) return null;
+    if (await resolveApiKey("google")) return null;
+    if (process.env.GEMINI_API_KEY) return null;
+    const { loadMergedEnv } = await import("./config/env.js");
+    if (loadMergedEnv(mindName).GEMINI_API_KEY) return null;
+    return (
+      `Antigravity is not authenticated for ${mindName}, so it will start but stay silent ` +
+      `until you sign in with \`volute mind auth ${mindName}\` (or set GEMINI_API_KEY).`
+    );
+  }
   const envVar =
     PROVIDER_ENV_VAR[provider] ?? `${provider.toUpperCase().replace(/-/g, "_")}_API_KEY`;
   if (await resolveApiKey(provider)) return null;
@@ -484,7 +510,10 @@ function sharedPrefixLength(a: string, b: string): number {
  * keep the two in sync.
  */
 function pickSibling(provider: string, id: string): Model<Api> | undefined {
-  const siblings = getBuiltinModels(provider as never) as Model<Api>[];
+  const siblings =
+    provider === ANTIGRAVITY_PROVIDER_ID
+      ? getAntigravityModels()
+      : (getBuiltinModels(provider as never) as Model<Api>[]);
   if (siblings.length === 0) return undefined;
   let best = siblings[0];
   let bestPrefix = -1;
@@ -542,7 +571,11 @@ export async function getAvailableModels(): Promise<Model<Api>[]> {
   const result: Model<Api>[] = [];
   const seen = new Set<string>();
   for (const provider of providers) {
-    for (const m of getBuiltinModels(provider as never) as Model<Api>[]) {
+    const providerModels =
+      provider === ANTIGRAVITY_PROVIDER_ID
+        ? getAntigravityModels()
+        : (getBuiltinModels(provider as never) as Model<Api>[]);
+    for (const m of providerModels) {
       result.push(m);
       seen.add(m.id);
     }
@@ -681,8 +714,13 @@ export function findModel(modelId: string): Model<Api> | undefined {
   if (colon >= 0) {
     const provider = modelId.slice(0, colon);
     const bareId = modelId.slice(colon + 1);
-    const built = getBuiltinModel(provider as never, bareId as never);
-    if (built) return built as Model<Api>;
+    if (provider === ANTIGRAVITY_PROVIDER_ID) {
+      const agyModel = findAntigravityModel(bareId);
+      if (agyModel) return agyModel;
+    } else {
+      const built = getBuiltinModel(provider as never, bareId as never);
+      if (built) return built as Model<Api>;
+    }
     for (const cm of getCustomModels()) {
       if (cm.provider === provider && cm.id === bareId) {
         const model = buildCustomModel(cm.provider, cm.id, cm.name);
@@ -697,6 +735,8 @@ export function findModel(modelId: string): Model<Api> | undefined {
     const model = getBuiltinModel(provider as never, modelId as never);
     if (model) return model as Model<Api>;
   }
+  const agyBare = findAntigravityModel(modelId);
+  if (agyBare) return agyBare;
   // Admin-defined custom models
   for (const cm of getCustomModels()) {
     if (cm.id === modelId) {
