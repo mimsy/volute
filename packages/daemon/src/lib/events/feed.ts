@@ -2,7 +2,7 @@ import type { FeedChatEvent, FeedDigest, FeedLifecycleEvent, Participant } from 
 import { and, desc, eq, gte, inArray, ne, sql } from "drizzle-orm";
 import { getSpiritName } from "../config/setup.js";
 import { type Complete, completeAsMind } from "../daemon/consolidation.js";
-import { SYSTEM_MIND } from "../daemon/summarizer.js";
+import { DIGEST_MIND, SYSTEM_MIND } from "../daemon/summarizer.js";
 import { getDb } from "../db.js";
 import { getPrompt } from "../prompts.js";
 import {
@@ -36,9 +36,6 @@ const LIFECYCLE_TYPES = [
 const SNIPPET_MESSAGES = 3;
 /** Max chars per snippet line. */
 const SNIPPET_CHARS = 280;
-
-/** The cache mind for the AI daily digest — distinct from the summarizer's `_system` rows. */
-const DIGEST_MIND = "system";
 
 type MessageLike = { id: number; conversation_id: string; created_at: string };
 

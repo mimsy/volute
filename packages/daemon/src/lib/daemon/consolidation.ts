@@ -23,12 +23,14 @@ import {
   BACKGROUND_COMPLETION_TIMEOUT_MS,
   type CompletionOptions,
   type CompletionOutcome,
+  modelUnusableReason,
   resolveApiKey,
   withDeadline,
 } from "../ai-service.js";
 import { loadMergedEnv } from "../config/env.js";
 import { getDb } from "../db.js";
-import { resolveMindDir } from "../mind/registry.js";
+import { publish as publishActivity } from "../events/activity-events.js";
+import { findMind, resolveMindDir } from "../mind/registry.js";
 import { mindHistory } from "../schema.js";
 import log from "../util/logger.js";
 import { resolveRealWithinBase, resolveWithinBase } from "../util/paths.js";
@@ -343,8 +345,15 @@ export async function gatherWritings(
 
 // ── Choosing the writer ──
 
-/** Minds already told about, so an unusable model is logged once per daemon run, not per hour. */
+/** Minds and models already logged about this daemon run, so it's a line, not a line an hour. */
 const unusableLogged = new Set<string>();
+/** …and already reported on the dashboard this daemon run. Recorded only once it was written. */
+const unusableAlerted = new Set<string>();
+
+/** The `metadata.kind` of the dashboard alert for a mind whose summaries can't use its model. */
+export const SUMMARY_MODEL_UNUSABLE_KIND = "summary_model_unusable";
+
+const NO_MODEL_REASON = "no model could be determined from its config or template";
 
 export type CompleteAsMindDeps = {
   modelFor: (mind: string) => Promise<string | null>;
@@ -367,6 +376,10 @@ export type CompleteAsMindDeps = {
   overCap: (mind: string) => boolean;
   /** Per-attempt deadline; a hung completion counts as failed. */
   deadlineMs: number;
+  /** Why this daemon can't call `model`, or null when it can (credentials aside). */
+  unusableReason?: (model: string) => string | null;
+  /** Tell the host; true once it has been told. */
+  alert?: (mind: string, text: string) => Promise<boolean>;
 };
 
 function isOverCap(mind: string): boolean {
@@ -407,7 +420,25 @@ const defaultDeps: CompleteAsMindDeps = {
   overCap: isOverCap,
   // The completion carries its own abort deadline; this is the backstop around the whole attempt.
   deadlineMs: BACKGROUND_COMPLETION_TIMEOUT_MS + 5_000,
+  unusableReason: modelUnusableReason,
+  alert: alertDashboard,
 };
+
+/**
+ * The host-facing alert: one dashboard row. Not the mind (an event would start a turn over
+ * something it can't fix) and not the spirit. A name with no registry row — leftover rows of a
+ * deleted mind — has nobody to point the host at, so it gets the journal line only.
+ */
+async function alertDashboard(mind: string, text: string): Promise<boolean> {
+  if (!(await findMind(mind))) return false;
+  const id = await publishActivity({
+    type: "mind_error",
+    mind,
+    summary: text,
+    metadata: { kind: SUMMARY_MODEL_UNUSABLE_KIND },
+  });
+  return id > 0;
+}
 
 /** One attempt, bounded: a hung or throwing completion counts as failed. */
 async function attempt(p: Promise<CompletionOutcome>, ms: number): Promise<CompletionOutcome> {
@@ -443,7 +474,7 @@ export async function completeAsMind(
 
   const model = await deps.modelFor(mind).catch(() => null);
   if (!model) {
-    logUnusable(mind, "its model could not be determined");
+    await reportUnusable(mind, null, NO_MODEL_REASON, deps);
     return { status: "unconfigured" };
   }
 
@@ -463,17 +494,49 @@ export async function completeAsMind(
     return { status: "ok", text: out.text, model, ...(costUsd === undefined ? {} : { costUsd }) };
   }
   if (out.status === "unconfigured") {
-    logUnusable(
-      mind,
-      `this daemon can't use its model (${model}: not enabled in Settings, or no configured provider for it)`,
-    );
+    const reason = model.startsWith("antigravity:")
+      ? "the antigravity harness couldn't run it (no agy login or Gemini API key)"
+      : (deps.unusableReason?.(model) ?? "its provider gave no credentials");
+    await reportUnusable(mind, model, reason, deps);
   }
   return out;
 }
 
-function logUnusable(mind: string, reason: string): void {
-  const key = `${mind}|${reason}`;
-  if (unusableLogged.has(key)) return;
-  unusableLogged.add(key);
-  cLog.warn(`${mind}'s summaries are running in basic (non-AI) mode: ${reason}`);
+/**
+ * Whether {@link completeAsMind} could reach the mind's model now, decided without gathering a
+ * prompt or calling anything: over the cap, no model, or a model this daemon can't call. Lets a
+ * caller that retries on a timer skip the reads for a row whose outcome can't change (#1433).
+ * Credentials and the antigravity harness are only proven by the call itself, so those read `ok`.
+ */
+export async function writerReadiness(
+  mind: string,
+  deps: CompleteAsMindDeps = defaultDeps,
+): Promise<"ok" | "unconfigured" | "deferred"> {
+  if (deps.overCap(mind)) return "deferred";
+  const model = await deps.modelFor(mind).catch(() => null);
+  const reason = !model
+    ? NO_MODEL_REASON
+    : model.startsWith("antigravity:")
+      ? null
+      : (deps.unusableReason?.(model) ?? null);
+  if (!reason) return "ok";
+  await reportUnusable(mind, model, reason, deps);
+  return "unconfigured";
+}
+
+/** One journal line and one dashboard alert per mind and model per daemon run. */
+async function reportUnusable(
+  mind: string,
+  model: string | null,
+  reason: string,
+  deps: CompleteAsMindDeps,
+): Promise<void> {
+  const key = `${mind}\0${model ?? ""}`;
+  const text = `Summaries for ${mind} are basic placeholders: ${model ? `its model ${model} can't be used here` : "it has no model"} — ${reason}.`;
+  if (!unusableLogged.has(key)) {
+    unusableLogged.add(key);
+    cLog.warn(text);
+  }
+  if (!deps.alert || unusableAlerted.has(key)) return;
+  if (await deps.alert(mind, text)) unusableAlerted.add(key);
 }

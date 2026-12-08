@@ -6,6 +6,8 @@ import { describe, it } from "node:test";
 import { and, eq } from "drizzle-orm";
 import {
   buildTranscript,
+  DIGEST_MIND,
+  dropDigestRollups,
   getPeriodKey,
   getPreviousPeriodKey,
   getTimeRange,
@@ -1709,6 +1711,130 @@ describe("summarizer", () => {
         return { status: "unconfigured" } as const;
       });
       assert.equal(asked, 1);
+    });
+
+    it("the repair sweep leaves an over-cap owner's other rows alone too", async () => {
+      const mind = "repair-deferred-owner";
+      for (const month of ["2024-01", "2024-02", "2024-03"]) {
+        await insertSummary(mind, "day", `${month}-05`, `A capped day in ${month}.`);
+        await insertSummary(mind, "month", month, "provisional", {
+          deterministic: true,
+          deferred: true,
+        });
+      }
+      let asked = 0;
+      await repairProvisionalSummaries(async (_system, user) => {
+        if (user.includes("A capped day in 2024-")) asked++;
+        return { status: "deferred" } as const;
+      });
+      assert.equal(asked, 1);
+    });
+
+    it("the repair sweep reads nothing for an owner whose model it knows it can't use", async () => {
+      // On a slow disk the reads cost as much as the writes (#1433): ask first, gather after.
+      const mind = "repair-probe-unusable";
+      await insertSummary(mind, "day", "2023-05-05", "A probed day.");
+      await insertSummary(mind, "month", "2023-05", "provisional", { deterministic: true });
+      let gathered = 0;
+      const probed: string[] = [];
+      await repairProvisionalSummaries(
+        async (_system, user) => {
+          if (user.includes("A probed day.")) gathered++;
+          return { status: "ok", text: "x" } as const;
+        },
+        async (owner) => {
+          probed.push(owner);
+          return owner === mind ? "unconfigured" : "ok";
+        },
+      );
+      assert.equal(gathered, 0);
+      assert.equal(probed.filter((o) => o === mind).length, 1, "asked once per sweep");
+      assert.equal((await getSummary(mind, "month", "2023-05"))!.content, "provisional");
+    });
+
+    it("a retry that comes out the same placeholder is not written back (#1433)", async () => {
+      // The sweep runs every 5 minutes; a row whose model can't be used comes out identical each
+      // time, and rewriting it was constant write load on a host with a slow disk.
+      const mind = "unchanged-placeholder";
+      for (let d = 16; d <= 18; d++) {
+        await insertSummary(mind, "day", `2026-03-${d}`, `Day ${d} passed.`);
+      }
+      const weekKey = getPeriodKey(new Date(2026, 2, 16), "week");
+      const unconfigured = async () => ({ status: "unconfigured" }) as const;
+      assert.equal(await summarizePeriod(mind, "week", weekKey, unconfigured), true);
+      const before = await getSummary(mind, "week", weekKey);
+      assert.equal(await summarizePeriod(mind, "week", weekKey, unconfigured), false);
+      assert.deepEqual(await getSummary(mind, "week", weekKey), before);
+
+      // A child that changed still changes the placeholder.
+      await insertSummary(mind, "day", "2026-03-19", "Day 19 passed.");
+      assert.equal(await summarizePeriod(mind, "week", weekKey, unconfigured), true);
+      assert.match((await getSummary(mind, "week", weekKey))!.content, /Day 19/);
+
+      // The same holds for the `_system` rollup built from it.
+      assert.equal(await summarizeSystem("week", weekKey, unconfigured), true);
+      const sysBefore = await getSummary("_system", "week", weekKey);
+      assert.equal(await summarizeSystem("week", weekKey, unconfigured), false);
+      assert.deepEqual(await getSummary("_system", "week", weekKey), sysBefore);
+    });
+
+    it("never treats the feed digest's cache as a mind (#1433)", async () => {
+      // The digest caches `day` rows under DIGEST_MIND. Read as a mind's days, they gave a mind
+      // nobody runs weeks and months of rollups, rewritten as placeholders every tick, forever.
+      const db = await getDb();
+      const now = new Date();
+      const daysSinceMonday = (now.getDay() + 6) % 7;
+      const prevWeekSunday = new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate() - daysSinceMonday - 1,
+      );
+      const dayKey = getPeriodKey(prevWeekSunday, "day");
+      const weekKey = getPeriodKey(prevWeekSunday, "week");
+      await db
+        .insert(summaries)
+        .values({ mind: DIGEST_MIND, period: "day", period_key: dayKey, content: "DIGESTONLY." })
+        .onConflictDoNothing();
+
+      await reconcileMissingSummaries();
+      assert.equal(await getSummary(DIGEST_MIND, "week", weekKey), undefined);
+      const sys = await getSummary("_system", "week", weekKey);
+      assert.ok(!sys?.content.includes("DIGESTONLY"), "the digest is not a child of _system");
+
+      // A stray rollup left by the old behaviour is neither retried nor kept.
+      await insertSummary(DIGEST_MIND, "week", weekKey, "stray", { deterministic: true });
+      let asked = 0;
+      await repairProvisionalSummaries(async (_system, user) => {
+        if (user.includes("DIGESTONLY")) asked++;
+        return { status: "unconfigured" } as const;
+      });
+      assert.equal(asked, 0);
+      // `_system` rollups that counted the digest as a mind: rebuilt if anything else is in
+      // them, dropped if it was all they had.
+      await insertSummary("_system", "month", "2025-08", "[a] x [system] DIGESTONLY", {
+        minds: ["a", DIGEST_MIND],
+        deterministic: false,
+      });
+      await insertSummary("_system", "month", "2025-07", "[system] DIGESTONLY", {
+        minds: [DIGEST_MIND],
+        deterministic: false,
+      });
+      await insertSummary("_system", "month", "2025-06", "[a] fine", {
+        minds: ["a"],
+        deterministic: false,
+      });
+      await dropDigestRollups();
+      assert.equal(await getSummary(DIGEST_MIND, "week", weekKey), undefined);
+      assert.ok(await getSummary(DIGEST_MIND, "day", dayKey), "the digest's own cache stays");
+      assert.equal(
+        JSON.parse((await getSummary("_system", "month", "2025-08"))!.metadata!).rebuild,
+        true,
+      );
+      assert.equal(await getSummary("_system", "month", "2025-07"), undefined);
+      assert.equal(
+        JSON.parse((await getSummary("_system", "month", "2025-06"))!.metadata!).rebuild,
+        undefined,
+      );
     });
 
     it("repairProvisionalSummaries heals per-mind and _system rows", async () => {

@@ -26,6 +26,7 @@ import {
   periodBounds,
   RECORD_MAX_CHARS,
   readMindSoul,
+  writerReadiness,
 } from "./consolidation.js";
 
 const sLog = log.child("summarizer");
@@ -36,6 +37,19 @@ export { getPeriodKey, getPreviousPeriodKey, getTimeRange, type TimerPeriod };
 export type Period = "turn" | TimerPeriod;
 
 export const SYSTEM_MIND = "_system";
+
+/**
+ * Where the home feed's AI daily digest is cached (`feed.ts`): `period = "day"` rows that share
+ * the summaries table but belong to no mind. The name is reserved, so no mind can take it.
+ */
+export const DIGEST_MIND = "system";
+
+/**
+ * Rows that are a mind's own: not the `_system` rollup, and not the digest cache. Read as a
+ * mind's day, the digest rows gave a mind nobody runs a week and month of rollups, which, with no
+ * model to write them, were rewritten as placeholders every tick, forever (#1433).
+ */
+const isMindRow = () => sql`${summaries.mind} NOT IN (${SYSTEM_MIND}, ${DIGEST_MIND})`;
 
 /**
  * A turn that has received a `done` but stayed `active` this long (no further events) is
@@ -1150,6 +1164,15 @@ function shouldRetry(period: TimerPeriod, meta: Record<string, unknown>): boolea
   return true;
 }
 
+/** Whether a regenerated row would be written back exactly as it already stands. */
+function unchanged(
+  existing: { content: string; metadata: string | null },
+  content: string,
+  metadata: Record<string, unknown>,
+): boolean {
+  return existing.content === content && existing.metadata === JSON.stringify(metadata);
+}
+
 /** Fold retry-budget bookkeeping into a provisional (deterministic) week/month row's metadata. */
 function trackProvisionalAttempt(
   metadata: Record<string, unknown>,
@@ -1334,7 +1357,7 @@ async function summarizePeriodOnce(
   }
   const db = await getDb();
   const existing = await db
-    .select({ id: summaries.id, metadata: summaries.metadata })
+    .select({ id: summaries.id, content: summaries.content, metadata: summaries.metadata })
     .from(summaries)
     .where(
       and(
@@ -1434,6 +1457,8 @@ async function summarizePeriodOnce(
     if (outcome.status === "deferred") metadata.deferred = true;
   }
   metadata.deterministic = deterministic;
+  // A retry that came out the same placeholder as before has nothing to write.
+  if (existing && unchanged(existing, content, metadata)) return false;
 
   try {
     if (existing) {
@@ -1529,10 +1554,10 @@ export async function summarizeSystem(
   period: TimerPeriod,
   periodKey: string,
   complete: Complete = (system, user) => completeAsMind(getSpiritName(), system, user),
-): Promise<void> {
+): Promise<boolean> {
   const db = await getDb();
   const existing = await db
-    .select({ id: summaries.id, metadata: summaries.metadata })
+    .select({ id: summaries.id, content: summaries.content, metadata: summaries.metadata })
     .from(summaries)
     .where(
       and(
@@ -1543,21 +1568,15 @@ export async function summarizeSystem(
     )
     .get();
   const existingMeta = existing ? parseMeta(existing.metadata) : null;
-  if (existing && !shouldRetry(period, existingMeta as Record<string, unknown>)) return;
+  if (existing && !shouldRetry(period, existingMeta as Record<string, unknown>)) return false;
 
   const rows = await db
     .select({ mind: summaries.mind, content: summaries.content })
     .from(summaries)
-    .where(
-      and(
-        eq(summaries.period, period),
-        eq(summaries.period_key, periodKey),
-        sql`${summaries.mind} != ${SYSTEM_MIND}`,
-      ),
-    )
+    .where(and(eq(summaries.period, period), eq(summaries.period_key, periodKey), isMindRow()))
     .orderBy(summaries.mind);
 
-  if (rows.length === 0) return;
+  if (rows.length === 0) return false;
 
   const minds = [...new Set(rows.map((r) => r.mind))];
   // Cap each child so one pathological per-mind summary can't blow up the rollup's AI input
@@ -1599,6 +1618,7 @@ export async function summarizeSystem(
     if (outcome.status === "deferred") metadata.deferred = true;
   }
   metadata.deterministic = deterministic;
+  if (existing && unchanged(existing, content, metadata)) return false;
 
   try {
     if (existing) {
@@ -1620,14 +1640,24 @@ export async function summarizeSystem(
     }
   } catch (err) {
     sLog.error(`failed to persist system ${period} summary (${periodKey})`, log.errorData(err));
+    return false;
   }
+  return true;
 }
 
 /**
  * Retry provisional (deterministic) summaries that the tick guards would otherwise skip: every
  * week/month, and an hour/day whose AI call failed. Per-mind summaries are healed before `_system` so the rollup sees the improved children.
+ *
+ * `ready` says, before anything is gathered, whether an owner's model can be used now; it
+ * defaults to {@link writerReadiness}, or to "yes" when a test injects its own `complete`.
  */
-export async function repairProvisionalSummaries(complete?: Complete): Promise<void> {
+export async function repairProvisionalSummaries(
+  complete?: Complete,
+  ready: (owner: string) => Promise<"ok" | "unconfigured" | "deferred"> = complete
+    ? async () => "ok"
+    : (owner) => writerReadiness(owner),
+): Promise<void> {
   const db = await getDb();
   const rows = await db
     .select({
@@ -1640,6 +1670,7 @@ export async function repairProvisionalSummaries(complete?: Complete): Promise<v
     .where(
       and(
         inArray(summaries.period, ["hour", "day", "week", "month"]),
+        sql`${summaries.mind} != ${DIGEST_MIND}`,
         or(
           like(summaries.metadata, '%"deterministic":true%'),
           like(summaries.metadata, '%"rebuild":true%'),
@@ -1654,33 +1685,42 @@ export async function repairProvisionalSummaries(complete?: Complete): Promise<v
       (a.mind === SYSTEM_MIND ? 1 : 0) - (b.mind === SYSTEM_MIND ? 1 : 0) ||
       rank[a.period] - rank[b.period],
   );
-  // An owner whose model can't be used here answers `unconfigured` for every row; ask once per
-  // sweep, not once per row — this runs every tick. Rows stay retry-eligible (no attempt is
-  // spent), so the first sweep after the model becomes usable picks them all up.
-  const unusable = new Set<string>();
-  const once =
+  // An owner whose model can't be used here (or who is over the spend cap) answers the same for
+  // every row. This runs every tick, and on a slow disk re-reading and re-writing placeholders
+  // that can't change is the cost (#1433): so the sweep asks first and leaves its rows alone,
+  // and an owner that turns out stalled mid-sweep has the rest of its rows left alone too. Rows
+  // stay retry-eligible (no attempt is spent), so the first sweep after the model becomes usable
+  // picks them all up.
+  const stalled = new Set<string>();
+  const asked = new Set<string>();
+  const noting =
     (owner: string, write: Complete): Complete =>
     async (system, user) => {
-      if (unusable.has(owner)) return { status: "unconfigured" };
       const out = await write(system, user);
-      if (out.status === "unconfigured") unusable.add(owner);
+      if (out.status === "unconfigured" || out.status === "deferred") stalled.add(owner);
       return out;
     };
   for (const r of due) {
+    const owner = r.mind === SYSTEM_MIND ? getSpiritName() : r.mind;
+    if (!asked.has(owner)) {
+      asked.add(owner);
+      // A probe that throws decides nothing: the row's own attempt will say.
+      if ((await ready(owner).catch(() => "ok")) !== "ok") stalled.add(owner);
+    }
+    if (stalled.has(owner)) continue;
     try {
       if (r.mind === SYSTEM_MIND) {
-        const spirit = getSpiritName();
         await summarizeSystem(
           r.period as TimerPeriod,
           r.period_key,
-          once(spirit, complete ?? ((s, u) => completeAsMind(spirit, s, u))),
+          noting(owner, complete ?? ((s, u) => completeAsMind(owner, s, u))),
         );
       } else {
         await summarizePeriod(
           r.mind,
           r.period as TimerPeriod,
           r.period_key,
-          once(r.mind, complete ?? ((s, u) => completeAsMind(r.mind, s, u))),
+          noting(owner, complete ?? ((s, u) => completeAsMind(owner, s, u))),
         );
       }
     } catch (err) {
@@ -1704,7 +1744,7 @@ async function mindsWithTurnSummaries(start: string, end: string): Promise<strin
         eq(summaries.period, "turn"),
         gte(summaries.created_at, start),
         lt(summaries.created_at, end),
-        sql`${summaries.mind} != ${SYSTEM_MIND}`,
+        isMindRow(),
       ),
     )
     .groupBy(summaries.mind);
@@ -1716,13 +1756,7 @@ async function mindsWithSummaries(period: TimerPeriod, keyPattern: string): Prom
   const rows = await db
     .select({ mind: summaries.mind })
     .from(summaries)
-    .where(
-      and(
-        eq(summaries.period, period),
-        like(summaries.period_key, keyPattern),
-        sql`${summaries.mind} != ${SYSTEM_MIND}`,
-      ),
-    )
+    .where(and(eq(summaries.period, period), like(summaries.period_key, keyPattern), isMindRow()))
     .groupBy(summaries.mind);
   return rows.map((r) => r.mind);
 }
@@ -1737,7 +1771,7 @@ async function mindsWithDailySummariesInRange(startKey: string, endKey: string):
         eq(summaries.period, "day"),
         gte(summaries.period_key, startKey),
         sql`${summaries.period_key} <= ${endKey}`,
-        sql`${summaries.mind} != ${SYSTEM_MIND}`,
+        isMindRow(),
       ),
     )
     .groupBy(summaries.mind);
@@ -1818,6 +1852,47 @@ async function summaryExists(mind: string, period: Period, periodKey: string): P
     )
     .get();
   return !!row;
+}
+
+/**
+ * Undo what the summarizer did when it read the digest cache as a mind (#1433): delete the
+ * rollups it wrote under the digest's name (the digest itself only writes `day` rows), and the
+ * `_system` weeks and months made from nothing else; flag the rest that counted it for
+ * rebuilding. `_system` days that took the digest in as a child are left as they are: rebuilding
+ * them would be one model call per day of history, for text that repeats the day anyway.
+ */
+export async function dropDigestRollups(): Promise<void> {
+  try {
+    const db = await getDb();
+    await db
+      .delete(summaries)
+      .where(and(eq(summaries.mind, DIGEST_MIND), sql`${summaries.period} != 'day'`));
+    const tainted = await db
+      .select({ id: summaries.id, metadata: summaries.metadata })
+      .from(summaries)
+      .where(
+        and(
+          eq(summaries.mind, SYSTEM_MIND),
+          inArray(summaries.period, ["week", "month"]),
+          like(summaries.metadata, `%"${DIGEST_MIND}"%`),
+        ),
+      );
+    for (const row of tainted) {
+      const meta = parseMeta(row.metadata);
+      const minds = Array.isArray(meta.minds) ? meta.minds : [];
+      if (!minds.includes(DIGEST_MIND) || meta.rebuild === true) continue;
+      if (minds.length === 1) {
+        await db.delete(summaries).where(eq(summaries.id, row.id));
+      } else {
+        await db
+          .update(summaries)
+          .set({ metadata: JSON.stringify({ ...meta, rebuild: true }) })
+          .where(eq(summaries.id, row.id));
+      }
+    }
+  } catch (err) {
+    sLog.error("failed to clear the digest cache's stray rollups", log.errorData(err));
+  }
 }
 
 async function backfill(): Promise<void> {
@@ -1952,7 +2027,7 @@ export async function reconcileMissingSummaries(lookbackDays = 7): Promise<void>
       and(
         eq(summaries.period, "turn"),
         gte(summaries.created_at, utcDateTimeStr(windowStart)),
-        sql`${summaries.mind} != ${SYSTEM_MIND}`,
+        isMindRow(),
       ),
     );
   const neededHours = new Map<string, Set<string>>();
@@ -1967,13 +2042,7 @@ export async function reconcileMissingSummaries(lookbackDays = 7): Promise<void>
   const hourRows = await db
     .select({ mind: summaries.mind, period_key: summaries.period_key })
     .from(summaries)
-    .where(
-      and(
-        eq(summaries.period, "hour"),
-        gte(summaries.period_key, cutoffDayKey),
-        sql`${summaries.mind} != ${SYSTEM_MIND}`,
-      ),
-    );
+    .where(and(eq(summaries.period, "hour"), gte(summaries.period_key, cutoffDayKey), isMindRow()));
   const neededDays = new Map<string, Set<string>>();
   for (const r of hourRows) {
     const key = r.period_key.slice(0, 10);
@@ -1987,13 +2056,7 @@ export async function reconcileMissingSummaries(lookbackDays = 7): Promise<void>
   const dayRows = await db
     .select({ mind: summaries.mind, period_key: summaries.period_key })
     .from(summaries)
-    .where(
-      and(
-        eq(summaries.period, "day"),
-        gte(summaries.period_key, cutoffDayKey),
-        sql`${summaries.mind} != ${SYSTEM_MIND}`,
-      ),
-    );
+    .where(and(eq(summaries.period, "day"), gte(summaries.period_key, cutoffDayKey), isMindRow()));
   const neededWeeks = new Map<string, Set<string>>();
   const neededMonths = new Map<string, Set<string>>();
   for (const r of dayRows) {
@@ -2045,6 +2108,7 @@ export class Summarizer {
     this.tickStartedAt = startedAt;
     try {
       if (!this.hasBackfilled) {
+        await dropDigestRollups();
         await backfill();
         this.hasBackfilled = true;
       }

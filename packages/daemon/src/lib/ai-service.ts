@@ -205,6 +205,25 @@ export type CompletionOutcome =
   | { status: "failed" };
 
 /**
+ * Why this daemon may not call `modelId` for background work, or null when it may — the checks
+ * {@link aiCompleteModelOutcome} makes before it resolves credentials. No I/O, so a caller can ask
+ * before gathering a prompt it may not be able to send.
+ */
+export function modelUnusableReason(modelId: string): string | null {
+  const model = findModel(modelId);
+  if (!model) return "it isn't in the model catalog or registered as a custom model";
+  if (!getAiConfig()?.providers[model.provider]) {
+    return `its provider (${model.provider}) isn't configured in Settings → AI`;
+  }
+  if (!callableModel(model)) return `its provider (${model.provider}) needs an OAuth login`;
+  const qualified = `${model.provider}:${model.id}`;
+  if (!getEnabledModels().some((id) => qualifyModelId(id) === qualified)) {
+    return "it isn't enabled in Settings → AI";
+  }
+  return null;
+}
+
+/**
  * Complete with one named model, reporting `unconfigured` — without calling it, and without the
  * per-call "model not found" warning — when this daemon can't reach it: the catalog doesn't know
  * the model, its provider isn't configured in Settings → AI Providers, or that provider yields no
@@ -222,13 +241,9 @@ export async function aiCompleteModelOutcome(
   modelId: string,
   opts?: CompletionOptions,
 ): Promise<CompletionOutcome> {
-  const model = findModel(modelId);
-  if (!model || !getAiConfig()?.providers[model.provider]) return { status: "unconfigured" };
-  if (!callableModel(model)) return { status: "unconfigured" };
+  if (modelUnusableReason(modelId)) return { status: "unconfigured" };
+  const model = findModel(modelId)!;
   const qualified = `${model.provider}:${model.id}`;
-  if (!getEnabledModels().some((id) => qualifyModelId(id) === qualified)) {
-    return { status: "unconfigured" };
-  }
   try {
     if (!(await resolveApiKey(model.provider))) return { status: "unconfigured" };
   } catch (err) {

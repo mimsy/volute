@@ -21,6 +21,7 @@ import {
   mindHome,
   readHomeFile,
   readMindSoul,
+  writerReadiness,
 } from "../packages/daemon/src/lib/daemon/consolidation.js";
 import { getRecollection } from "../packages/daemon/src/lib/daemon/recollection.js";
 import {
@@ -33,7 +34,7 @@ import { mindModelId } from "../packages/daemon/src/lib/daemon/usage-pricing.js"
 import { getDb } from "../packages/daemon/src/lib/db.js";
 import { addMind, mindDir, removeMind } from "../packages/daemon/src/lib/mind/registry.js";
 import { PROMPT_DEFAULTS } from "../packages/daemon/src/lib/prompts.js";
-import { mindHistory, summaries, users } from "../packages/daemon/src/lib/schema.js";
+import { activity, mindHistory, summaries, users } from "../packages/daemon/src/lib/schema.js";
 import {
   getPeriodKey,
   type TimerPeriod,
@@ -542,6 +543,94 @@ describe("first-person consolidation: the writer", () => {
       status: "unconfigured",
     });
     assert.deepEqual(unknown.used, [], "nothing is called when the model can't be determined");
+  });
+
+  it("tells the host once per mind and model per run when its model can't be used", async () => {
+    // The loop this guards (#1433) ran for months reported only by a journal warning nobody read.
+    const mind = `${PREFIX}alert`;
+    const alerts: { mind: string; text: string }[] = [];
+    let delivered = false;
+    const alert = async (m: string, text: string) => {
+      alerts.push({ mind: m, text });
+      return delivered;
+    };
+    const unusable = deps({
+      withModel: async () => ({ status: "unconfigured" }),
+      unusableReason: () => "it isn't enabled in Settings → AI",
+      alert,
+    });
+
+    // An alert that didn't land isn't recorded: the next summary tries again.
+    await completeAsMind(mind, "s", "u", unusable);
+    assert.equal(alerts.length, 1);
+    delivered = true;
+    await completeAsMind(mind, "s", "u", unusable);
+    await completeAsMind(mind, "s", "u", unusable);
+    assert.equal(alerts.length, 2, "once it landed, the same breakage isn't repeated");
+    assert.equal(alerts[1].mind, mind);
+    assert.match(alerts[1].text, new RegExp(`^Summaries for ${mind} .*anthropic:mind-model`));
+    assert.match(alerts[1].text, /isn't enabled in Settings → AI/);
+
+    // A different model is a different breakage.
+    await completeAsMind(mind, "s", "u", deps({ modelFor: async () => null, alert }));
+    assert.equal(alerts.length, 3);
+    assert.match(alerts[2].text, /has no model/);
+
+    // Over the cap is not a broken model: no alert.
+    await completeAsMind(`${PREFIX}alert-cap`, "s", "u", deps({ overCap: () => true, alert }));
+    assert.equal(alerts.length, 3);
+
+    // An antigravity model isn't fixed in Settings → AI, so it isn't told it is.
+    const agy: string[] = [];
+    await completeAsMind(
+      `${PREFIX}alert-agy`,
+      "s",
+      "u",
+      deps({
+        modelFor: async () => "antigravity:gemini-x",
+        withAntigravity: async () => ({ status: "unconfigured" }),
+        unusableReason: () => "it isn't enabled in Settings → AI",
+        alert: async (_m, text) => {
+          agy.push(text);
+          return true;
+        },
+      }),
+    );
+    assert.equal(agy.length, 1);
+    assert.match(agy[0], /agy login or Gemini API key/);
+  });
+
+  it("knows a model can't be used before anything is gathered or called", async () => {
+    const alerts: string[] = [];
+    const alert = async (_m: string, text: string) => {
+      alerts.push(text);
+      return true;
+    };
+    const blocked = deps({ unusableReason: () => "it isn't enabled in Settings → AI", alert });
+    assert.equal(await writerReadiness(`${PREFIX}ready-blocked`, blocked), "unconfigured");
+    assert.deepEqual(blocked.used, [], "the readiness check never calls the model");
+    assert.equal(alerts.length, 1, "and it tells the host, as a failed summary would");
+    assert.equal(
+      await writerReadiness(`${PREFIX}ready-ok`, deps({ unusableReason: () => null })),
+      "ok",
+    );
+    assert.equal(
+      await writerReadiness(`${PREFIX}ready-cap`, deps({ overCap: () => true, alert })),
+      "deferred",
+    );
+    assert.equal(
+      await writerReadiness(`${PREFIX}ready-none`, deps({ modelFor: async () => null, alert })),
+      "unconfigured",
+    );
+  });
+
+  it("never alerts about a name with no mind behind it", async () => {
+    // Leftover rows of a deleted mind still get summarized; there is no mind to point the host at.
+    const ghost = `${PREFIX}ghost-${Date.now()}`;
+    assert.equal(await writerReadiness(ghost), "unconfigured");
+    const db = await getDb();
+    const rows = await db.select().from(activity).where(eq(activity.mind, ghost));
+    assert.equal(rows.length, 0);
   });
 
   it("a failed call is failed — not retried on anything else", async () => {
