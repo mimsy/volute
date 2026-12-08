@@ -6,6 +6,7 @@ import { createMiddleware } from "hono/factory";
 import { API_TOKEN_PREFIX, resolveApiToken } from "../../lib/api-tokens.js";
 import { getOrCreateMindUser, getUser, type User } from "../../lib/auth.js";
 import { resolveMindToken, resolveScriptToken } from "../../lib/daemon/mind-tokens.js";
+import { noticeStaleToken } from "../../lib/daemon/stale-token-notice.js";
 import { normalizeThread } from "../../lib/daemon/turn-tracker.js";
 import { getDb } from "../../lib/db.js";
 import { getBaseName } from "../../lib/mind/registry.js";
@@ -242,7 +243,17 @@ export async function resolvePrincipal(c: Context): Promise<Principal | null> {
 
 export const authMiddleware = createMiddleware<AuthEnv>(async (c, next) => {
   const principal = await resolvePrincipal(c);
-  if (!principal) return c.json({ error: "Unauthorized" }, 401);
+  if (!principal) {
+    // A token this daemon issued to a mind and has since revoked: tell that mind
+    // (#1448). The caller gets the same 401 as for any unknown token.
+    const bearer = c.req.header("Authorization");
+    if (bearer?.startsWith("Bearer ")) {
+      noticeStaleToken(bearer.slice(7), c.req.method, c.req.path).catch((err) =>
+        alog.warn("stale-token notice failed", log.errorData(err)),
+      );
+    }
+    return c.json({ error: "Unauthorized" }, 401);
+  }
   if (principal.user.role === "pending") {
     return c.json({ error: "Account pending approval" }, 403);
   }

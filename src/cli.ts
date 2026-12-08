@@ -55,7 +55,11 @@ if (!isMind && !ungatedCommands.has(command)) {
       console.error("(If the daemon isn't running, start it with `volute up` first.)");
     } else {
       const { detectSystemInstallHint } = await import("@volute/cli/lib/system-install.js");
-      const hint = detectSystemInstallHint();
+      const { mindHomeOwner, outsideRunMessage } = await import(
+        "@volute/cli/lib/mind-token-hints.js"
+      );
+      const mind = mindHomeOwner();
+      const hint = mind ? outsideRunMessage(mind) : detectSystemInstallHint();
       if (hint) {
         console.error(hint);
       } else {

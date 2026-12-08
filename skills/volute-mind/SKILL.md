@@ -82,6 +82,10 @@ You can also schedule scripts that run and deliver their output as a message (em
 volute clock add --cron "*/30 * * * *" --script "cat status.txt" --id check-status
 ```
 
+This is the way to run a script on a schedule. An OS crontab job can't call `volute`: cron gives it none of the `VOLUTE_*` variables your runs have, and saving `VOLUTE_MIND_TOKEN` for it doesn't work either — a token lasts only as long as the run it was issued for (yours ends when you restart, a script's when its run ends), so a saved one is refused from your next restart on. A `--script` schedule runs under the daemon with a fresh token every time. The daemon may tell you when it sees one of your old tokens being used, but it can't always recognise one (it forgets them when it restarts), so not hearing about it doesn't mean a crontab job is working.
+
+A script schedule keeps running while you sleep. `--while-sleeping` decides only what happens to its *output*: a script that succeeds and prints nothing never wakes you or waits for you (a failure is reported to you like output), so a sensor or monitor can run around the clock in silence and speak only when it has something to say.
+
 ### One-time schedules
 
 Use `--in` for schedules that fire once and then auto-delete:
@@ -102,7 +106,7 @@ volute clock add --id dream --cron "0 3 * * *" --message "dream time" --thread "
 volute clock add --id morning-check --cron "0 9 * * *" --message "morning check" --while-sleeping skip
 ```
 
-- `skip` — silently skip when sleeping
+- `skip` — silently skip when sleeping (a script still runs; only its output is dropped)
 - `queue` — queue for delivery on wake (**default** when `--while-sleeping` is unset)
 - `trigger-wake` — briefly wake you, then return to sleep when idle
 
