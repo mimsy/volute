@@ -31,7 +31,8 @@ const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh"] as 
 const TEMPLATE_PROVIDERS: Record<string, string[]> = {
   claude: ["anthropic"],
   codex: ["openai-codex"],
-  pi: [], // pi supports all providers — empty means no filter
+  antigravity: ["antigravity"],
+  pi: [], // pi supports all pi-ai providers — empty means no filter
 };
 
 let compatibleProviders = $derived(template ? (TEMPLATE_PROVIDERS[template] ?? []) : []);
@@ -39,7 +40,11 @@ let compatibleProviders = $derived(template ? (TEMPLATE_PROVIDERS[template] ?? [
 let enabledModels = $derived(
   models
     .filter((m) => m.enabled)
-    .filter((m) => compatibleProviders.length === 0 || compatibleProviders.includes(m.provider)),
+    .filter((m) =>
+      template === "pi"
+        ? m.provider !== "antigravity"
+        : compatibleProviders.length === 0 || compatibleProviders.includes(m.provider),
+    ),
 );
 
 /** Find the matching model ID from the enabled list, handling partial matches */

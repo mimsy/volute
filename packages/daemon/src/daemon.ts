@@ -6,6 +6,7 @@ import { format } from "node:util";
 import { setProviderRefreshHook } from "./lib/ai-service.js";
 import { backfillCommonsChannelMembers, ensureCommonsChannel } from "./lib/chat/commons-channel.js";
 import { reportExternalNameCollisions } from "./lib/chat/name-collisions.js";
+import { closeAllAntigravityCompletions } from "./lib/daemon/antigravity-complete.js";
 import { initBackupManager } from "./lib/daemon/backup-manager.js";
 import { initBridgeManager } from "./lib/daemon/bridge-manager.js";
 import { getCredentialRecovery } from "./lib/daemon/credential-recovery.js";
@@ -714,6 +715,7 @@ export async function startDaemon(opts: {
       const mindsStopped = Promise.resolve(safe("manager.stopAll", () => manager.stopAll()));
       await Promise.all([
         mindsStopped,
+        safe("closeAllAntigravityCompletions", () => closeAllAntigravityCompletions()),
         safe("stopTrackedChildren", () => stopTrackedChildren(5000, mindsStopped)),
       ]);
       safe("clearCrashAttempts", () => manager.clearCrashAttempts());

@@ -24,6 +24,8 @@ export type SetupConfig = {
 
 export type AiProviderConfig = {
   apiKey?: string;
+  /** True for local CLI harnesses authenticated per mind (e.g. Antigravity `agy`). */
+  cli?: boolean;
   oauth?: {
     refresh: string;
     access: string;

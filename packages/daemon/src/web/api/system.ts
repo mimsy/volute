@@ -24,6 +24,7 @@ import {
   saveProviderConfig,
   setEnabledModels,
 } from "../../lib/ai-service.js";
+import { ANTIGRAVITY_PROVIDER_ID, isAgyAvailable } from "../../lib/antigravity-catalog.js";
 import { getSpiritName, readGlobalConfig, writeGlobalConfig } from "../../lib/config/setup.js";
 import {
   deleteSystemsConfig,
@@ -388,7 +389,7 @@ const app = new Hono<AuthEnv>()
     if (!key) return c.json({ error: "No key available" }, 404);
     return c.json({ key });
   })
-  .get("/ai/providers", requireAdmin, (c) => {
+  .get("/ai/providers", requireAdmin, async (c) => {
     const allProviders = getBuiltinProviders();
     const oauthMap = new Map(
       builtinProviders()
@@ -397,7 +398,19 @@ const app = new Hono<AuthEnv>()
     );
     const ai = getAiConfig();
 
-    const result = allProviders.map((id) => {
+    type ProviderListItem = {
+      id: string;
+      oauth: boolean;
+      oauthName: string | undefined;
+      configured: boolean;
+      authMethod: string | null;
+      oauthHealthy?: boolean;
+      oauthError?: string;
+      cli?: boolean;
+      cliAvailable?: boolean;
+    };
+
+    const result: ProviderListItem[] = allProviders.map((id) => {
       const oauth = oauthMap.get(id);
       const providerConfig = ai?.providers[id];
       // Only show as configured if explicitly set up (not just env var)
@@ -415,6 +428,19 @@ const app = new Hono<AuthEnv>()
         ...(health && { oauthHealthy: health.healthy, oauthError: health.error }),
       };
     });
+
+    // Synthetic local-CLI provider for the Antigravity harness (`agy acp`).
+    const agyConfig = ai?.providers[ANTIGRAVITY_PROVIDER_ID];
+    result.push({
+      id: ANTIGRAVITY_PROVIDER_ID,
+      oauth: false,
+      oauthName: "Antigravity CLI",
+      configured: Boolean(agyConfig?.cli || agyConfig?.apiKey),
+      authMethod: agyConfig?.cli ? "cli" : agyConfig?.apiKey ? "api_key" : null,
+      cli: true,
+      cliAvailable: await isAgyAvailable(),
+    });
+
     return c.json(result);
   })
   .get("/ai/models", requireAdmin, async (c) => {
@@ -529,11 +555,21 @@ const app = new Hono<AuthEnv>()
   .put(
     "/ai/providers/:id",
     requireAdmin,
-    zValidator("json", z.object({ apiKey: z.string().min(1) })),
+    zValidator(
+      "json",
+      z.union([z.object({ apiKey: z.string().min(1) }), z.object({ cli: z.literal(true) })]),
+    ),
     (c) => {
       const id = c.req.param("id");
-      const { apiKey } = c.req.valid("json");
-      saveProviderConfig(id, { apiKey });
+      const body = c.req.valid("json");
+      if ("cli" in body) {
+        if (id !== ANTIGRAVITY_PROVIDER_ID) {
+          return c.json({ error: `CLI mode is not supported for provider: ${id}` }, 400);
+        }
+        saveProviderConfig(id, { cli: true });
+      } else {
+        saveProviderConfig(id, { apiKey: body.apiKey });
+      }
       return c.json({ ok: true });
     },
   )

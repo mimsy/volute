@@ -44,7 +44,11 @@ export async function spawnServer(
   if (options?.mindName) {
     if (isIsolationEnabled()) {
       [cmd, args, supervised] = await wrapForIsolation(cmd, args, options.mindName);
-    } else if (isSandboxEnabled() && options.template !== "codex") {
+    } else if (
+      isSandboxEnabled() &&
+      options.template !== "codex" &&
+      options.template !== "antigravity"
+    ) {
       [cmd, args] = await wrapForSandbox(cmd, args, cwd, options.mindName, [cwd, mindTmpDir(cwd)]);
     }
   }

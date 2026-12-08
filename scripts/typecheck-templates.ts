@@ -12,7 +12,7 @@ import {
   findTemplatesRoot,
 } from "../packages/daemon/src/lib/template/template.js";
 
-const ALL_TEMPLATES = ["claude", "pi", "codex"];
+const ALL_TEMPLATES = ["claude", "pi", "codex", "antigravity"];
 
 let templatesRoot: string;
 try {

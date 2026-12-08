@@ -518,7 +518,7 @@ export async function processPiSession(
  * under `sdkInstructions`.
  */
 export function readSdkInstructions(cwd: string): string {
-  for (const name of ["CLAUDE.md", "AGENTS.md"]) {
+  for (const name of ["CLAUDE.md", "AGENTS.md", "GEMINI.md"]) {
     try {
       return readFileSync(resolve(cwd, name), "utf-8");
     } catch (err: any) {

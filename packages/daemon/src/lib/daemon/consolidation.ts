@@ -23,8 +23,10 @@ import {
   BACKGROUND_COMPLETION_TIMEOUT_MS,
   type CompletionOptions,
   type CompletionOutcome,
+  resolveApiKey,
   withDeadline,
 } from "../ai-service.js";
+import { loadMergedEnv } from "../config/env.js";
 import { getDb } from "../db.js";
 import { resolveMindDir } from "../mind/registry.js";
 import { mindHistory } from "../schema.js";
@@ -36,6 +38,7 @@ import {
   parseUtcDateTime,
   type TimerPeriod,
 } from "../util/period-keys.js";
+import { completeWithAntigravity } from "./antigravity-complete.js";
 import { getSpendBudget } from "./spend-budget.js";
 import { mindModelId } from "./usage-pricing.js";
 
@@ -351,6 +354,13 @@ export type CompleteAsMindDeps = {
     model: string,
     opts: CompletionOptions,
   ) => Promise<CompletionOutcome>;
+  /** Antigravity harness completion path (used when `model` is `antigravity:*`). */
+  withAntigravity?: (
+    mind: string,
+    system: string,
+    user: string,
+    model: string,
+  ) => Promise<CompletionOutcome>;
   /** Record what a summary cost. Background spend: never the mind's own cap (see spend-budget). */
   recordCost: (costUsd: number | null) => void;
   /** Whether the mind (or the install) has spent its cap for this period. */
@@ -375,9 +385,24 @@ function recordBackgroundCost(costUsd: number | null): void {
   }
 }
 
+/**
+ * The Gemini API key an antigravity mind's summaries fall back to when it has no OAuth
+ * login: the same sources, in the same order, as the mind's own process sees (mind-manager
+ * injection over its env.json), so a mind that runs on its own key is summarized by it too.
+ */
+export async function antigravityApiKey(mind: string): Promise<string | undefined> {
+  return (
+    (await resolveApiKey("google")) ??
+    process.env.GEMINI_API_KEY ??
+    loadMergedEnv(mind).GEMINI_API_KEY
+  );
+}
+
 const defaultDeps: CompleteAsMindDeps = {
   modelFor: mindModelId,
   withModel: aiCompleteModelOutcome,
+  withAntigravity: async (mind, system, user, model) =>
+    completeWithAntigravity(mind, system, user, model, await antigravityApiKey(mind)),
   recordCost: recordBackgroundCost,
   overCap: isOverCap,
   // The completion carries its own abort deadline; this is the backstop around the whole attempt.
@@ -424,12 +449,14 @@ export async function completeAsMind(
 
   let costUsd: number | null | undefined;
   const out = await attempt(
-    deps.withModel(systemPrompt, userMessage, model, {
-      onCost: (c) => {
-        costUsd = c;
-        deps.recordCost(c);
-      },
-    }),
+    model.startsWith("antigravity:") && deps.withAntigravity
+      ? deps.withAntigravity(mind, systemPrompt, userMessage, model)
+      : deps.withModel(systemPrompt, userMessage, model, {
+          onCost: (c) => {
+            costUsd = c;
+            deps.recordCost(c);
+          },
+        }),
     deps.deadlineMs,
   );
   if (out.status === "ok") {

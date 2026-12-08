@@ -5,6 +5,7 @@ import {
   type AiProvider,
   addCustomModel,
   deleteCustomModel,
+  enableCliProvider,
   fetchAiModels,
   fetchAiProviders,
   pollAiOAuthStatus,
@@ -60,10 +61,13 @@ let modelSearch = $state("");
 let configuredProviders = $derived(providers.filter((p) => p.configured));
 let unconfiguredProviders = $derived(providers.filter((p) => !p.configured));
 let oauthProviders = $derived(unconfiguredProviders.filter((p) => p.oauth));
+let cliProviders = $derived(unconfiguredProviders.filter((p) => p.cli));
 let filteredProviders = $derived(
   providerSearch.trim()
-    ? unconfiguredProviders.filter((p) => p.id.toLowerCase().includes(providerSearch.toLowerCase()))
-    : unconfiguredProviders,
+    ? unconfiguredProviders.filter(
+        (p) => !p.cli && p.id.toLowerCase().includes(providerSearch.toLowerCase()),
+      )
+    : unconfiguredProviders.filter((p) => !p.cli),
 );
 let enabledModels = $derived(aiModels.filter((m) => m.enabled));
 let isRemote = $derived(
@@ -114,6 +118,7 @@ function authMethodLabel(method: string | null): string {
   if (method === "api_key") return "API key";
   if (method === "oauth") return "OAuth";
   if (method === "env_var") return "env var";
+  if (method === "cli") return "CLI";
   return "";
 }
 
@@ -159,6 +164,22 @@ function resetAddProvider() {
 function openAddProvider() {
   resetAddProvider();
   showAddProvider = true;
+}
+
+async function handleCliEnable(providerId: string) {
+  error = "";
+  saving = true;
+  try {
+    await enableCliProvider(providerId);
+    resetAddProvider();
+    await load();
+    modelSearchProvider = providerId;
+    modelSearch = "";
+    showModelSearch = true;
+  } catch (err) {
+    error = err instanceof Error ? err.message : "Failed to enable provider";
+  }
+  saving = false;
 }
 
 async function handleApiKeySave() {
@@ -404,7 +425,7 @@ async function removeModel(model: AiModel) {
   <Modal onClose={() => { if (!oauthPolling) resetAddProvider(); }} size="420px" title="Add a provider">
     <div class="modal-body">
       {#if addProviderMode === "oauth"}
-        {#if oauthProviders.length > 0}
+        {#if oauthProviders.length > 0 || cliProviders.length > 0}
           <span class="oauth-heading">Sign in with</span>
           <div class="oauth-buttons modal-oauth-buttons">
             {#each oauthProviders as p (p.id)}
@@ -412,10 +433,21 @@ async function removeModel(model: AiModel) {
                 {shortProviderLabel(p)}
               </button>
             {/each}
+            {#each cliProviders as p (p.id)}
+              <button
+                class="btn-provider"
+                onclick={() => handleCliEnable(p.id)}
+                disabled={saving}
+                title={p.cliAvailable === false ? "Install the agy CLI first" : "Authenticate per mind via `volute mind auth <name>`"}
+                type="button"
+              >
+                {shortProviderLabel(p)}
+              </button>
+            {/each}
           </div>
         {/if}
         <button class="link-btn" onclick={() => { addProviderMode = "apikey"; providerSearch = ""; selectedProviderId = ""; }} type="button">
-          {oauthProviders.length > 0 ? "or add an API key" : "Add an API key"}
+          {oauthProviders.length > 0 || cliProviders.length > 0 ? "or add an API key" : "Add an API key"}
         </button>
       {:else}
         <div class="api-key-section">

@@ -122,11 +122,10 @@ export async function wrapMindServer(
     const [wrappedCmd, wrappedArgs, supervised] = await wrapForIsolation(cmd, args, opts.name);
     return { cmd: wrappedCmd, args: wrappedArgs, isolationMode: "user", supervised };
   }
-  if (isSandboxEnabled() && opts.template !== "codex") {
-    // Codex minds can't use @anthropic-ai/sandbox-runtime — it blocks Mach IPC
-    // services the Codex binary needs (e.g. SCDynamicStore for network config).
-    // Codex's own seatbelt sandbox is also disabled due to a system-configuration
-    // Rust crate bug (mullvad/system-configuration-rs#59).
+  if (isSandboxEnabled() && opts.template !== "codex" && opts.template !== "antigravity") {
+    // Codex and Antigravity minds can't use @anthropic-ai/sandbox-runtime — it blocks
+    // Mach IPC / language server services their binaries need. Antigravity uses its own
+    // `--sandbox` flag instead when sandbox isolation is configured.
     const [wrappedCmd, wrappedArgs] = await wrapForSandbox(
       cmd,
       args,
@@ -685,6 +684,25 @@ export class MindManager {
             "there, never through a symlink. Your shell commands may run without VOLUTE_* " +
             "variables or PATH until home/.zshenv is a plain file (or absent) again.",
         }).catch((e) => mlog.warn(`failed to record .zshenv notice for ${name}`, log.errorData(e)));
+      }
+    }
+
+    // For antigravity minds, point variants at their parent mind's `.mind/gemini` dir,
+    // pass through sandbox intent for `agy acp --sandbox`, and inject GEMINI_API_KEY as
+    // an optional fallback when configured (primary auth is per-mind `volute mind auth`).
+    if (target.template === "antigravity") {
+      if (baseName !== name) {
+        env.VOLUTE_PARENT_MIND_DIR = mindDir(baseName);
+      }
+      if (!isIsolationEnabled() && isSandboxEnabled()) {
+        env.VOLUTE_AGY_SANDBOX = "1";
+      }
+      try {
+        const apiKey = await resolveApiKey("google");
+        if (apiKey) env.GEMINI_API_KEY = apiKey;
+        else if (process.env.GEMINI_API_KEY) env.GEMINI_API_KEY = process.env.GEMINI_API_KEY;
+      } catch (err) {
+        mlog.warn(`failed to resolve Gemini API key fallback for ${name}`, log.errorData(err));
       }
     }
 

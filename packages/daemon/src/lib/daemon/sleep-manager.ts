@@ -1171,23 +1171,24 @@ export class SleepManager {
       }
     }
 
-    // Codex template: .mind/codex-sessions/ (pointer files holding { threadId }).
-    // Archive them like the claude branch so codex minds get a fresh session on
-    // wake and the old threadId is preserved for session seeding.
-    const codexSessionsDir = resolve(dir, ".mind", "codex-sessions");
-    if (existsSync(codexSessionsDir)) {
-      const archiveDir = resolve(codexSessionsDir, "archive");
+    // Codex and Antigravity templates: pointer files in .mind/codex-sessions/ and .mind/agy-sessions/.
+    // Archive them like the claude branch so minds get a fresh session on wake and
+    // the previous pointer/tail is preserved for session seeding.
+    for (const dirName of ["codex-sessions", "agy-sessions"]) {
+      const pointerDir = resolve(dir, ".mind", dirName);
+      if (!existsSync(pointerDir)) continue;
+      const archiveDir = resolve(pointerDir, "archive");
       mkdirSync(archiveDir, { recursive: true });
 
-      for (const file of readdirSync(codexSessionsDir)) {
+      for (const file of readdirSync(pointerDir)) {
         if (file === "archive" || !file.endsWith(".json")) continue;
-        const src = resolve(codexSessionsDir, file);
+        const src = resolve(pointerDir, file);
         const base = file.replace(/\.json$/, "");
         const dest = resolve(archiveDir, `${base}-${timestamp}.json`);
         try {
           renameSync(src, dest);
         } catch (err) {
-          slog.warn(`failed to archive codex-session ${file} for ${name}`, log.errorData(err));
+          slog.warn(`failed to archive ${dirName} ${file} for ${name}`, log.errorData(err));
         }
       }
     }

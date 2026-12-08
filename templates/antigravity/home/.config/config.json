@@ -1,0 +1,7 @@
+{
+  "model": "gemini-4-neon",
+  "thinkingLevel": "high",
+  "compaction": {
+    "maxContextTokens": 150000
+  }
+}
