@@ -596,28 +596,87 @@ export async function getAvailableModels(): Promise<Model<Api>[]> {
 
 /**
  * Thrown when a provider *has* OAuth configured but resolving/refreshing it
- * failed transiently (network timeout to the token endpoint, a 5xx from the auth
- * server, a temporarily-rejected refresh grant, clock-skew expiry). This is
- * deliberately distinct from "no OAuth configured" (which returns `undefined`):
- * for subscription-only providers (openai-codex, xai) OAuth is the only
- * credential path, so collapsing a transient refresh failure into `undefined`
- * makes callers report a correctly-configured provider as "not configured".
- * Callers that have no other credential should surface this error's message —
- * which is worded as transient, never "not configured".
+ * failed. This is deliberately distinct from "no OAuth configured" (which returns
+ * `undefined`): for subscription-only providers (openai-codex, xai) OAuth is the
+ * only credential path, so collapsing a refresh failure into `undefined` makes
+ * callers report a correctly-configured provider as "not configured". Callers
+ * that have no other credential should surface this error's message.
+ *
+ * Two classes, worded differently because they need different people to act:
+ * - transient (network timeout to the token endpoint, a 5xx, clock skew) —
+ *   retrying is the fix, and the message says so;
+ * - `reauthRequired` — the auth server rejected the refresh token itself
+ *   (`invalid_grant`: expired or revoked). That never recovers on its own; only
+ *   the host signing in again does, and the message says that instead of
+ *   "try again shortly" (bardo, Nov 2026: 42h of minds told to wait).
  */
 export class OAuthRefreshError extends Error {
   constructor(
     readonly providerId: string,
     override readonly cause: unknown,
+    readonly reauthRequired = false,
   ) {
     super(
-      `${providerId} authentication is temporarily unavailable (OAuth token refresh failed). ` +
-        `This is usually transient — try again shortly. If it keeps failing, ask your admin to ` +
-        `re-check the ${providerId} provider.`,
+      reauthRequired
+        ? `${providerId} sign-in has expired or been revoked (the OAuth refresh token was ` +
+            `rejected). This will not recover on its own — the host needs to sign in to ` +
+            `${providerId} again in Settings → Providers.`
+        : `${providerId} authentication is temporarily unavailable (OAuth token refresh failed). ` +
+            `This is usually transient — try again shortly. If it keeps failing, ask your admin to ` +
+            `re-check the ${providerId} provider.`,
     );
     this.name = "OAuthRefreshError";
   }
 }
+
+/**
+ * Whether a refresh failure is the auth server declaring the refresh token dead.
+ * `invalid_grant` is the RFC 6749 §5.2 error for an expired or revoked grant.
+ * pi-ai's OAuth providers put the token endpoint's response body into their error
+ * message (kimi-coding is an exception: it rewrites it as "unauthorized"), so the
+ * code is matched there and down the `cause` chain.
+ */
+export function isInvalidGrant(err: unknown): boolean {
+  for (let e = err, depth = 0; e != null && depth < 5; depth++) {
+    const message = e instanceof Error ? e.message : String(e);
+    if (/invalid_grant/i.test(message)) return true;
+    e = e instanceof Error ? e.cause : undefined;
+  }
+  return false;
+}
+
+/** How long a rejected refresh token is left alone before it is tried once more. */
+export const DEAD_GRANT_RECHECK_MS = 30 * 60_000;
+
+/**
+ * Refresh tokens the auth server has rejected with `invalid_grant`, per provider,
+ * with the error it gave and when. Retrying the same dead token can only fail
+ * again, so for {@link DEAD_GRANT_RECHECK_MS} `resolveOAuthCredentials` answers
+ * from here without a network call or a log line — on bardo the once-a-minute
+ * health check alone logged 5,000 identical errors. After that it tries once more,
+ * so a one-off rejection can't keep a live grant out of use for good. Keyed on the
+ * token itself: when the host signs in again the stored refresh token changes,
+ * the entry stops matching, and the next call tries the new one at once.
+ */
+const deadGrants = new Map<string, { refresh: string; error: unknown; at: number }>();
+
+/**
+ * True while `providerId`'s stored refresh token is one the auth server has
+ * rejected — the outage only a host sign-in can end.
+ */
+export function needsReauth(providerId: string): boolean {
+  const refresh = getAiConfig()?.providers[providerId]?.oauth?.refresh;
+  return !!refresh && deadGrants.get(providerId)?.refresh === refresh;
+}
+
+type StoredOAuth = NonNullable<AiProviderConfig["oauth"]>;
+
+/**
+ * One refresh per provider at a time. Refresh tokens rotate, so two callers
+ * refreshing the same expired token race: the loser presents a token the winner
+ * just spent, gets `invalid_grant`, and would report a healthy sign-in as revoked.
+ */
+const inflight = new Map<string, Promise<StoredOAuth>>();
 
 /**
  * Resolve and refresh a provider's stored OAuth credential object (not just the
@@ -629,15 +688,40 @@ export class OAuthRefreshError extends Error {
  * Returns undefined when the provider has no OAuth credentials configured;
  * throws {@link OAuthRefreshError} when OAuth *is* configured but the
  * resolve/refresh failed (so a transient auth outage isn't misread as
- * "not configured").
+ * "not configured") — with `reauthRequired` set when the refresh token was
+ * rejected outright.
  */
 export async function resolveOAuthCredentials(
   providerId: string,
-): Promise<NonNullable<AiProviderConfig["oauth"]> | undefined> {
-  const ai = getAiConfig();
-  const providerConfig = ai?.providers[providerId];
+): Promise<StoredOAuth | undefined> {
+  const providerConfig = getAiConfig()?.providers[providerId];
   if (!providerConfig?.oauth) return undefined;
 
+  const dead = deadGrants.get(providerId);
+  if (
+    dead &&
+    dead.refresh === providerConfig.oauth.refresh &&
+    Date.now() - dead.at < DEAD_GRANT_RECHECK_MS &&
+    needsRefresh(providerConfig.oauth)
+  ) {
+    // Already logged when it was rejected; see deadGrants.
+    throw new OAuthRefreshError(providerId, dead.error, true);
+  }
+
+  const pending = inflight.get(providerId);
+  if (pending) return pending;
+  const run = refreshOAuth(providerId, providerConfig, providerConfig.oauth).finally(() =>
+    inflight.delete(providerId),
+  );
+  inflight.set(providerId, run);
+  return run;
+}
+
+async function refreshOAuth(
+  providerId: string,
+  providerConfig: AiProviderConfig,
+  stored: StoredOAuth,
+): Promise<StoredOAuth> {
   try {
     const oauth = providerOAuth(providerId);
     if (!oauth) throw new Error(`OAuth resolution returned no credential for ${providerId}`);
@@ -645,7 +729,6 @@ export async function resolveOAuthCredentials(
     // pi-ai's stored credential is type-tagged; Volute's config predates the tag,
     // so add it on the way in. We keep persisting the untagged shape so an existing
     // secrets.json stays readable by an older build.
-    const stored = providerConfig.oauth;
     const credential: OAuthCredential = { ...stored, type: "oauth" };
     // Since 0.80.8 pi-ai no longer decides when to refresh — it exposes `refresh`
     // and leaves the schedule to the app. Refresh only when the token is spent or
@@ -661,11 +744,27 @@ export async function resolveOAuthCredentials(
       // Fan the rotated token out to running minds (single refresh authority).
       fireProviderRefreshHook(providerId);
     }
+    deadGrants.delete(providerId);
     return next;
   } catch (err) {
     // A subscription mind losing its only credential path is a defect, not
     // benign noise — log at error, and throw so callers can tell this apart
     // from an unconfigured provider.
+    if (isInvalidGrant(err)) {
+      const known = deadGrants.get(providerId)?.refresh === stored.refresh;
+      deadGrants.set(providerId, { refresh: stored.refresh, error: err, at: Date.now() });
+      if (known) {
+        aiLog.debug(`${providerId} OAuth refresh token still rejected on re-check`);
+      } else {
+        aiLog.error(
+          `${providerId} OAuth refresh token was rejected (invalid_grant) — the host must sign ` +
+            `in to ${providerId} again in Settings → Providers; re-checking every ` +
+            `${DEAD_GRANT_RECHECK_MS / 60_000} minutes until they do`,
+          log.errorData(err),
+        );
+      }
+      throw new OAuthRefreshError(providerId, err, true);
+    }
     aiLog.error(`OAuth credential resolution failed for ${providerId}`, log.errorData(err));
     throw new OAuthRefreshError(providerId, err);
   }
@@ -828,6 +927,9 @@ export async function aiComplete(
   try {
     // The credential is the configured provider's, even when the call goes to its platform twin.
     const apiKey = await resolveApiKey(found.provider);
+    // The rejected sign-in was logged once, when it was rejected; a call made now
+    // would only fail and log it again for every summary until the host signs in.
+    if (!apiKey && needsReauth(found.provider)) return null;
 
     const signal = opts?.timeoutMs ? AbortSignal.timeout(opts.timeoutMs) : undefined;
     const request = models.complete(
@@ -853,7 +955,7 @@ export async function aiComplete(
     }
     return text || null;
   } catch (err) {
-    aiLog.error("completion failed", log.errorData(err));
+    aiLog.error(`completion failed (${found.provider}:${model.id})`, log.errorData(err));
     return null;
   }
 }
