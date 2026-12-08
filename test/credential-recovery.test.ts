@@ -59,6 +59,7 @@ function harness(overrides: Partial<RecoveryDeps> = {}) {
   let onRestart: ((mind: string) => Promise<void>) | undefined;
 
   const deps: RecoveryDeps = {
+    needsReauth: () => false,
     resolveKey: async () => {
       probes++;
       if (probeError) throw probeError;
@@ -153,6 +154,42 @@ describe("CredentialRecovery", () => {
       "five spawns during one outage must leave one notice, not five",
     );
     assert.equal(h.recovery.get("cr-alpha")?.provider, "anthropic");
+  });
+
+  it("tells the mind and the host plainly when only a host sign-in can end the outage", async () => {
+    const { getSpiritName } = await import("../packages/daemon/src/lib/config/setup.js");
+    const spirit = getSpiritName();
+    const h = harness({ needsReauth: () => true });
+    await h.recovery.markDegraded("cr-alpha", "anthropic");
+
+    const own = (await eventsFor(["cr-alpha"])).find(
+      (r) => parseMeta(r.meta)?.reason === REASON_FAILED,
+    );
+    assert.ok(own, "the mind gets its notice");
+    assert.match(String(own.body), /signs in to anthropic again/);
+    assert.doesNotMatch(String(own.body), /until it recovers/);
+    assert.equal(parseMeta(own.meta)?.reauthRequired, true);
+
+    const alert = (await eventsFor([spirit])).find(
+      (r) => parseMeta(r.meta)?.reason === REASON_FAILED_HOST,
+    );
+    assert.ok(alert, "the host is alerted");
+    assert.match(String(alert.body), /will NOT recover on its own/);
+    assert.match(String(alert.body), /Settings → Providers/);
+    assert.doesNotMatch(String(alert.body), /will restart them automatically; if this persists/);
+
+    // The loop stays armed so the minds come back by themselves once the host signs in.
+    assert.equal(h.scheduled.length, 1);
+  });
+
+  it("words a transient outage as transient", async () => {
+    const h = harness();
+    await h.recovery.markDegraded("cr-alpha", "anthropic");
+    const own = (await eventsFor(["cr-alpha"])).find(
+      (r) => parseMeta(r.meta)?.reason === REASON_FAILED,
+    );
+    assert.match(String(own?.body), /temporarily unavailable/);
+    assert.equal(parseMeta(own?.meta)?.reauthRequired, false);
   });
 
   it("does not re-notify after the mind has read the first notice and respawned", async () => {

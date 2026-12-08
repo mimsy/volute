@@ -176,11 +176,8 @@ export async function injectPiProviderCredentials(opts: {
     oauthCreds = await resolveOAuthCredentials(provider);
   } catch (err) {
     if (!(err instanceof OAuthRefreshError)) throw err;
-    slog.warn(
-      `OAuth token refresh failing for provider "${provider}" (mind ${mindName}); ` +
-        `falling back to a static key if available`,
-      log.errorData(err),
-    );
+    // resolveOAuthCredentials already logged the cause; this only notes the fallback.
+    slog.warn(`${err.message} (mind ${mindName}); falling back to a static key if available`);
     oauthError = err;
   }
 

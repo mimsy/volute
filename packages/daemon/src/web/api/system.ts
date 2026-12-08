@@ -15,11 +15,13 @@ import {
   getEnabledModels,
   isAiConfigured,
   needsRefresh,
+  OAuthRefreshError,
   providerOAuth,
   removeAiConfig,
   removeCustomModel,
   removeProviderConfig,
-  resolveApiKey,
+  resolveOAuthCredentials,
+  resolveProviderKey,
   resolveTemplate,
   saveProviderConfig,
   setEnabledModels,
@@ -31,6 +33,7 @@ import {
   readSystemsConfig,
   writeSystemsConfig,
 } from "../../lib/config/systems-config.js";
+import { getCredentialRecovery } from "../../lib/daemon/credential-recovery.js";
 import { getMindManager, tryGetMindManager } from "../../lib/daemon/mind-manager.js";
 import { getSpendBudget } from "../../lib/daemon/spend-budget.js";
 import { activeTurnCount, activeTurnSlots, getTurnLimits } from "../../lib/daemon/turn-slots.js";
@@ -645,10 +648,22 @@ const app = new Hono<AuthEnv>()
           // so secrets.json keeps the shape every other reader expects.
           const { type: _type, ...credentials } = credential;
           saveProviderConfig(provider, { oauth: credentials });
+          // Drop what the health check learned about the old sign-in, so neither the
+          // re-auth warning nor a fallback key outlives it by a cache period.
+          apiKeyCache.delete(provider);
+          oauthHealth.delete(provider);
           const existing = oauthFlows.get(flowId);
           if (existing) existing.status = "complete";
           // Restart running minds that use this provider so they pick up new credentials
           await restartMindsForProvider(provider);
+          // ...and any mind the outage left credential-less that the restart above
+          // doesn't cover (pi minds), now rather than at the recovery loop's next
+          // tick, which may be 15 minutes out.
+          getCredentialRecovery()
+            .attemptRecovery()
+            .catch((err) =>
+              slog.warn(`credential recovery after ${provider} sign-in failed`, log.errorData(err)),
+            );
         })
         .catch((err: unknown) => {
           const existing = oauthFlows.get(flowId);
@@ -964,23 +979,40 @@ export async function refreshApiKeyCache(): Promise<void> {
       continue;
     }
 
+    const unhealthy = (error: string) =>
+      oauthHealth.set(provider, {
+        healthy: false,
+        error,
+        since: oauthHealth.get(provider)?.since ?? Date.now(),
+      });
+
     try {
-      const key = await resolveApiKey(provider);
-      if (key) {
-        apiKeyCache.set(provider, { key, expiresAt: Date.now() + API_KEY_CACHE_TTL_MS });
+      // Called directly rather than through resolveApiKey, which swallows the typed
+      // OAuthRefreshError: its message is what tells the admin whether to wait out a
+      // blip or sign in again (#725).
+      const oauth = await resolveOAuthCredentials(provider);
+      if (oauth?.access) {
+        apiKeyCache.set(provider, {
+          key: oauth.access,
+          expiresAt: Date.now() + API_KEY_CACHE_TTL_MS,
+        });
         oauthHealth.set(provider, { healthy: true });
       } else {
-        // resolveApiKey swallows OAuth errors and returns undefined — treat as unhealthy
-        oauthHealth.set(provider, {
-          healthy: false,
-          error: "Failed to resolve credentials",
-          since: oauthHealth.get(provider)?.since ?? Date.now(),
-        });
+        unhealthy("OAuth resolution returned no access token");
       }
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      slog.warn(`API key refresh failed for ${provider}`, log.errorData(err));
-      oauthHealth.set(provider, { healthy: false, error: message, since: Date.now() });
+      if (!(err instanceof OAuthRefreshError)) {
+        slog.warn(`API key refresh failed for ${provider}`, log.errorData(err));
+        unhealthy(err instanceof Error ? err.message : String(err));
+        continue;
+      }
+      // OAuth itself is broken, so the provider is reported unhealthy either way; a
+      // static/env key, if there is one, still keeps the key endpoint serving.
+      unhealthy(err.message);
+      const fallback = await resolveProviderKey(provider, providerConfig.apiKey);
+      if (fallback) {
+        apiKeyCache.set(provider, { key: fallback, expiresAt: Date.now() + API_KEY_CACHE_TTL_MS });
+      }
     }
   }
 }

@@ -1,4 +1,4 @@
-import { resolveApiKey } from "../ai-service.js";
+import { needsReauth, resolveApiKey } from "../ai-service.js";
 import { hasUndeliveredEvent, recordNotice } from "../chat/system-events.js";
 import { getSpiritName } from "../config/setup.js";
 import log from "../util/logger.js";
@@ -37,6 +37,11 @@ type TimerHandle = { unref?: () => void };
 export type RecoveryDeps = {
   /** Probe for a usable provider key. Defaults to {@link resolveApiKey}. */
   resolveKey?: (provider: string) => Promise<string | undefined>;
+  /**
+   * Has the provider rejected its stored refresh token, so only a host sign-in can
+   * end this outage? Defaults to {@link needsReauth}.
+   */
+  needsReauth?: (provider: string) => boolean;
   /** Is this mind's process currently up? Defaults to the mind manager. */
   isRunning?: (mind: string) => Promise<boolean>;
   /** Restart a running mind. Defaults to the mind manager. */
@@ -57,7 +62,15 @@ async function defaultRestart(mind: string): Promise<void> {
   await getMindManager().restartMind(mind);
 }
 
-function failedDetail(provider: string): string {
+function failedDetail(provider: string, reauth: boolean): string {
+  if (reauth) {
+    return (
+      `The host's sign-in to ${provider} has expired or been revoked, so you started without ` +
+      `model credentials and cannot respond until the host signs in to ${provider} again ` +
+      `(Settings → Providers on the dashboard). This will not clear up on its own, but the ` +
+      `daemon will restart you automatically once they have. None of this is your doing.`
+    );
+  }
   return (
     `${provider} authentication was temporarily unavailable (OAuth token refresh is failing), ` +
     `so you started without model credentials and may be unable to respond until it recovers. ` +
@@ -118,6 +131,10 @@ export class CredentialRecovery {
     return (this.deps.isRunning ?? defaultIsRunning)(mind);
   }
 
+  private needsReauth(provider: string): boolean {
+    return (this.deps.needsReauth ?? needsReauth)(provider);
+  }
+
   private restart(mind: string): Promise<void> {
     return (this.deps.restart ?? defaultRestart)(mind);
   }
@@ -175,9 +192,13 @@ export class CredentialRecovery {
     const since = this.sinceFor(mind);
     this.degraded.set(mind, { provider, since });
     this.outageStart.set(mind, since);
+    const reauth = this.needsReauth(provider);
     rlog.error(
-      `${provider} OAuth token refresh is failing for ${mind}; it spawned without credentials — ` +
-        `retrying and will restart it automatically when the provider recovers`,
+      reauth
+        ? `${mind} spawned without credentials: the ${provider} sign-in has expired or been ` +
+            `revoked — the host must sign in to ${provider} again; it will be restarted once they do`
+        : `${provider} OAuth token refresh is failing for ${mind}; it spawned without credentials — ` +
+            `retrying and will restart it automatically when the provider recovers`,
     );
 
     try {
@@ -189,14 +210,15 @@ export class CredentialRecovery {
           thread: "main",
           kind: "startup",
           reason: REASON_FAILED,
-          detail: failedDetail(provider),
+          detail: failedDetail(provider, reauth),
+          meta: { provider, reauthRequired: reauth },
         });
       }
     } catch (err) {
       rlog.error(`failed to record credential notice for ${mind}`, log.errorData(err));
     }
 
-    await this.alertHost(mind, provider);
+    await this.alertHost(mind, provider, reauth);
     // A newly degraded mind is new information: probe again soon rather than
     // letting it inherit a backoff another mind has already widened to 15m.
     this.attempt = 0;
@@ -352,7 +374,7 @@ export class CredentialRecovery {
    * TODO: replace with the shared `alertHost(mind, kind, text)` helper once PR2
    * lands it on main — this is that helper's job, done locally in the meantime.
    */
-  private async alertHost(mind: string, provider: string): Promise<void> {
+  private async alertHost(mind: string, provider: string, reauth: boolean): Promise<void> {
     const spirit = getSpiritName();
     if (spirit === mind) return; // the mind's own notice already covers it
     try {
@@ -368,13 +390,18 @@ export class CredentialRecovery {
         thread: "main",
         kind: "startup",
         reason: REASON_FAILED_HOST,
-        detail:
-          `${mind} started without model credentials: ${provider} OAuth token refresh is failing. ` +
-          `It cannot respond until the provider recovers. Other minds on this provider are likely ` +
-          `affected too — the dashboard marks every mind currently running without credentials. ` +
-          `The daemon is retrying and will restart them automatically; if this persists, the host ` +
-          `should re-check the ${provider} provider in Settings → Providers.`,
-        meta: { provider, affectedMind: mind },
+        detail: reauth
+          ? `${mind} started without model credentials: the ${provider} sign-in has expired or ` +
+            `been revoked (the auth server rejected its refresh token). This will NOT recover on ` +
+            `its own — every mind on ${provider} stays silent until the host signs in to ` +
+            `${provider} again, from the re-authenticate warning in the dashboard sidebar or ` +
+            `Settings → Providers. Once they do, the daemon restarts the affected minds itself.`
+          : `${mind} started without model credentials: ${provider} OAuth token refresh is failing. ` +
+            `It cannot respond until the provider recovers. Other minds on this provider are likely ` +
+            `affected too — the dashboard marks every mind currently running without credentials. ` +
+            `The daemon is retrying and will restart them automatically; if this persists, the host ` +
+            `should re-check the ${provider} provider in Settings → Providers.`,
+        meta: { provider, affectedMind: mind, reauthRequired: reauth },
       });
     } catch (err) {
       rlog.error(`failed to alert the host about ${mind}`, log.errorData(err));

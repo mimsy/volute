@@ -384,7 +384,7 @@ export async function searchModels(
       // the only configured provider, we rethrow it below rather than reporting
       // "not configured".
       if (!(err instanceof OAuthRefreshError)) throw err;
-      igLog.warn(`skipping ${id} in model search: OAuth temporarily unavailable`);
+      igLog.warn(`skipping ${id} in model search: ${err.message}`);
       transientError = err;
       continue;
     }
