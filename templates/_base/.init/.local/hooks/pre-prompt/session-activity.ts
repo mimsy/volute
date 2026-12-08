@@ -20,25 +20,37 @@ try {
   session = JSON.parse(input).session ?? "";
 } catch {}
 
+// A failure says so in your context, so a missing channel never reads as a quiet one
+// ("{}" once hid one for weeks, #938). The fetch gets at most half the hook's budget,
+// leaving the rest for tsx to start, so a slow daemon is reported rather than killed.
+const hookBudget = Number(process.env.VOLUTE_HOOK_TIMEOUT_MS) || 15000;
+function skipped(why: string): void {
+  console.error(`cross-session activity failed: ${why}`);
+  console.log(
+    JSON.stringify({
+      additionalContext:
+        `⚠ [other sessions] SKIPPED this turn — ${why}. What happened in your other ` +
+        "sessions isn't shown. A missing channel, not a quiet one.",
+    }),
+  );
+}
+
 try {
   const res = await fetch(
     `http://127.0.0.1:${VOLUTE_DAEMON_PORT}/api/v1/minds/${VOLUTE_MIND}/history/cross-session?session=${encodeURIComponent(session)}`,
-    { headers: { Authorization: `Bearer ${VOLUTE_MIND_TOKEN}` } },
+    {
+      headers: { Authorization: `Bearer ${VOLUTE_MIND_TOKEN}` },
+      signal: AbortSignal.timeout(Math.min(8000, hookBudget / 2)),
+    },
   );
-  // Exit non-zero on failure so the hook loader can tell you (#938); "{}" hid it.
   if (!res.ok) {
-    console.error(
-      `cross-session activity failed: ${res.status} ${await res.text().catch(() => "")}`,
+    skipped(
+      `the daemon answered ${res.status} ${(await res.text().catch(() => "")).slice(0, 200)}`,
     );
-    process.exit(1);
-  }
-  const { context } = (await res.json()) as { context: string | null };
-  if (context) {
-    console.log(JSON.stringify({ additionalContext: context }));
   } else {
-    console.log("{}");
+    const { context } = (await res.json()) as { context: string | null };
+    console.log(context ? JSON.stringify({ additionalContext: context }) : "{}");
   }
 } catch (err) {
-  console.error(`cross-session activity failed: ${err instanceof Error ? err.message : err}`);
-  process.exit(1);
+  skipped(`the request failed (${err instanceof Error ? `${err.name}: ${err.message}` : err})`);
 }

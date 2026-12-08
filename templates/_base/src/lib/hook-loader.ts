@@ -159,6 +159,11 @@ export function executeHook(
         return;
       }
 
+      // A hook that succeeded but wrote to stderr is reporting something on the way
+      // past — a shipped pre-prompt hook does when its daemon request failed and it
+      // put a failure line in the context instead (#1433). Keep it in mind.log.
+      if (stderr.trim()) log("hooks", `hook ${scriptPath}: ${clip(stderr.trim())}`);
+
       const trimmed = stdout.trim();
       if (!trimmed) {
         resolve({});
@@ -221,30 +226,24 @@ export async function runHooks(
   const metadata: Record<string, unknown> = {};
   let blocked = false;
 
-  // Hooks run in series, so the per-hook budget is also a per-hook *stall* the
-  // mind waits through before every turn. Raising it to 15s without an aggregate
-  // cap would have made the worst case 45s on the three pre-prompt hooks `_base`
-  // ships — worse than the 5s-each it replaces. Budget the whole event instead.
+  // Every hook gets the full budget. They used to share one budget in series: when the
+  // notices drain (first in sort order) used it all, the hooks after it got a 1s floor
+  // that can't cold-start tsx, so one slow hook cost the turn all three (#1433).
   //
-  // The order this prioritises is discoverHooks' alphabetical sort, which puts
-  // notices.ts (the next-turn drain) first, then session-activity.ts, then
-  // turn-context.ts. So the drain gets the full budget and the last hook is the
-  // one squeezed — the right way round for this trade. The floor keeps a
-  // squeezed hook from being spawned with a zero timeout (killed on arrival);
-  // under sustained slowness the last hook may get only that floor, which for a
-  // tsx hook is not enough to cold-start. Bounded stall, prioritised by sort
-  // order, tail hook sacrificed.
-  const deadline = Date.now() + timeout;
-  const MIN_HOOK_MS = 1000;
+  // Pre-prompt hooks run concurrently, so the stall before a turn is bounded by the
+  // slowest hook rather than the sum; they only emit context, and the results are still
+  // combined in sort order. Every other event's hooks run one after another in filename
+  // order, as minds were promised: a mind's own hooks there may mutate shared state, or
+  // depend on the one before them.
+  const run = (script: string) => runHook(script, event, input, { homeDir, timeout });
+  const results: Awaited<ReturnType<typeof runHook>>[] = [];
+  if (event === "pre-prompt") {
+    results.push(...(await Promise.all(scripts.map(run))));
+  } else {
+    for (const script of scripts) results.push(await run(script));
+  }
 
-  for (const script of scripts) {
-    const remaining = Math.max(MIN_HOOK_MS, deadline - Date.now());
-    const budget = Math.min(timeout, remaining);
-    const result = await runHook(script, event, input, {
-      homeDir,
-      timeout: budget,
-      fullTimeout: timeout,
-    });
+  for (const result of results) {
     if (result.told) contextParts.push(result.told);
     if (result.additionalContext) {
       contextParts.push(result.additionalContext);
@@ -271,7 +270,7 @@ export async function runHooks(
  *
  * `told` is in-band text for this turn's context (only ever the notices drain's own
  * failure); every other failure goes to the daemon as a notice. `cwd` defaults to
- * `homeDir`; `fullTimeout` is the event's whole budget when `timeout` was squeezed from it.
+ * `homeDir`.
  */
 export async function runHook(
   scriptPath: string,
@@ -281,13 +280,11 @@ export async function runHook(
     homeDir: string;
     cwd?: string;
     timeout?: number;
-    fullTimeout?: number;
     /** Take stdout that isn't JSON as the context (see executeHook). */
     plainText?: boolean;
   },
 ): Promise<HookResult & { told?: string }> {
   const timeout = opts.timeout ?? defaultHookTimeout();
-  const fullTimeout = opts.fullTimeout ?? timeout;
   // A hook runs on behalf of one session, and a `volute` call it makes must name that
   // session in X-Volute-Thread — the mind server's own environment names none (#1173).
   const session = (input as { session?: unknown }).session;
@@ -310,12 +307,6 @@ export async function runHook(
     event,
     failure: result.failure,
     session,
-    // A timeout on a squeezed budget is the hooks before it running long, not
-    // necessarily this hook being broken — say so rather than blame it.
-    squeezed:
-      result.failure.kind === "timeout" && timeout < fullTimeout
-        ? { budget: timeout, timeout: fullTimeout }
-        : undefined,
   });
   return { ...result, told };
 }
@@ -379,7 +370,6 @@ type FailureReport = {
   event: string;
   failure: HookFailure;
   session: unknown;
-  squeezed?: { budget: number; timeout: number };
 };
 
 /**
@@ -404,7 +394,7 @@ type FailureReport = {
  * Returns in-band text to add to this turn's context, or undefined.
  */
 function tellMindAboutHookFailure(r: FailureReport): string | undefined {
-  const { scriptPath, homeDir, event, failure, squeezed } = r;
+  const { scriptPath, homeDir, event, failure } = r;
   const hook = relative(homeDir, scriptPath);
   const now = Date.now();
   const drain = isNoticesDrain(scriptPath, event);
@@ -416,11 +406,6 @@ function tellMindAboutHookFailure(r: FailureReport): string | undefined {
   const repeat =
     "If it keeps failing you'll hear about it again in about an hour, not every turn; " +
     "the full lines are in $VOLUTE_STATE_DIR/logs/mind.log.";
-  const summary = squeezed
-    ? `ran out of time (${squeezed.budget}ms). That may not be its fault: hooks run one ` +
-      `after another within a shared ${squeezed.timeout}ms budget, and the ones before it ` +
-      `this turn left it only that much`
-    : failure.summary;
 
   if (drain) {
     if (quiet) {
@@ -428,7 +413,7 @@ function tellMindAboutHookFailure(r: FailureReport): string | undefined {
     }
     lastTold.set(key, now);
     return (
-      `[Your hooks] Your notices hook (${hook}) ${summary}, so any notices waiting ` +
+      `[Your hooks] Your notices hook (${hook}) ${failure.summary}, so any notices waiting ` +
       `for you couldn't be delivered this turn — they're kept until it works. ${repeat}${output}`
     );
   }
@@ -440,14 +425,12 @@ function tellMindAboutHookFailure(r: FailureReport): string | undefined {
   const what = skill
     ? `The ${event} hook from your ${skill.skill} skill (${skill.script}, run by ${hook})`
     : `Your ${event} hook ${hook}`;
-  const whose = squeezed
-    ? ""
-    : skill
-      ? ` The ${hook} shim is regenerated from the skill; the script is the part to look at.`
-      : " It's part of your own machinery — yours to look into.";
+  const whose = skill
+    ? ` The ${hook} shim is regenerated from the skill; the script is the part to look at.`
+    : " It's part of your own machinery — yours to look into.";
   const report = daemonNotice({
     kind: "hook_failed",
-    message: `${what} ${summary}, so whatever it adds was skipped that time.${whose} ${repeat}${output}`,
+    message: `${what} ${failure.summary}, so whatever it adds was skipped that time.${whose} ${repeat}${output}`,
   }).then((ok) => {
     // Not recorded: forget it was "told", so the next failure tries again.
     if (!ok && lastTold.get(key) === now) lastTold.delete(key);

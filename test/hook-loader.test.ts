@@ -360,12 +360,9 @@ describe("hook timeouts", () => {
   });
 });
 
-describe("aggregate hook budget", () => {
-  it("bounds the whole event, not each hook, so 3 slow hooks aren't 3x the stall", async () => {
-    // Raising the per-hook budget to 15s is only an improvement if the pre-turn
-    // stall doesn't triple with it: `_base` ships three pre-prompt hooks and they
-    // run in series.
-    const hooksDir = join(testDir, "budget-hooks");
+describe("hooks run concurrently (#1433)", () => {
+  it("bounds the stall by the slowest hook, not the sum", async () => {
+    const hooksDir = join(testDir, "concurrent-hooks");
     const eventDir = join(hooksDir, "pre-prompt");
     mkdirSync(eventDir, { recursive: true });
     for (const n of ["10", "20", "30"]) {
@@ -381,30 +378,79 @@ describe("aggregate hook budget", () => {
     });
     const elapsed = Date.now() - started;
 
-    // Budget 1500ms + two 1000ms floors for the hooks that start past the
-    // deadline, plus spawn overhead. Without the cap this would be ~4500ms.
-    assert.ok(elapsed < 4200, `hooks took ${elapsed}ms; the event budget was not applied`);
+    // In series this would be ~4500ms; concurrently, one budget plus spawn overhead.
+    assert.ok(elapsed < 3000, `hooks took ${elapsed}ms; they did not run concurrently`);
   });
 
-  it("still gives a later hook a floor rather than spawning it dead", async () => {
-    // A hook that starts past the deadline must still get a real timeout: a
-    // zero-length one makes spawn kill it on arrival, which is the failure this
-    // whole PR is about. (Sort order puts the notices drain first, so the hook
-    // being protected here is the tail — turn-context.ts in the shipped set.)
-    const hooksDir = join(testDir, "floor-hooks");
+  it("doesn't let one slow hook starve the hooks after it", async () => {
+    // On bardo the notices drain (first in sort order) used the whole shared budget and
+    // left the later hooks a 1s floor, so one slow hook cost the turn all three.
+    const hooksDir = join(testDir, "starve-hooks");
     const eventDir = join(hooksDir, "pre-prompt");
     mkdirSync(eventDir, { recursive: true });
     writeFileSync(join(eventDir, "10-slow.js"), "setTimeout(() => console.log('{}'), 60000);\n");
     writeFileSync(
-      join(eventDir, "20-fast.js"),
-      "console.log(JSON.stringify({ additionalContext: 'i still ran' }));\n",
+      join(eventDir, "20-later.js"),
+      "setTimeout(() => console.log(JSON.stringify({ additionalContext: 'i still ran' })), 1300);\n",
     );
 
     let result: AggregatedResult | undefined;
     await captureLog(async () => {
-      result = await runHooks(hooksDir, "pre-prompt", {}, 300);
+      result = await runHooks(hooksDir, "pre-prompt", {}, 2500);
     });
 
     assert.equal(result?.additionalContext, "i still ran");
+  });
+
+  it("still combines context in sort order, whichever hook finishes first", async () => {
+    const hooksDir = join(testDir, "order-hooks");
+    const eventDir = join(hooksDir, "pre-prompt");
+    mkdirSync(eventDir, { recursive: true });
+    writeFileSync(
+      join(eventDir, "10-first.js"),
+      "setTimeout(() => console.log(JSON.stringify({ additionalContext: 'first' })), 500);\n",
+    );
+    writeFileSync(
+      join(eventDir, "20-second.js"),
+      "console.log(JSON.stringify({ additionalContext: 'second' }));\n",
+    );
+
+    const result = await runHooks(hooksDir, "pre-prompt", {});
+    assert.equal(result.additionalContext, "first\n\nsecond");
+  });
+
+  it("runs other events' hooks one after another, in filename order, each with the full budget", async () => {
+    // Post-tool-use hooks may mutate shared state or depend on the hook before them, so
+    // they stay serial — but a slow one no longer squeezes the next.
+    const hooksDir = join(testDir, "serial-hooks");
+    const eventDir = join(hooksDir, "post-tool-use");
+    mkdirSync(eventDir, { recursive: true });
+    const marker = join(hooksDir, "marker");
+    writeFileSync(
+      join(eventDir, "10-writes.js"),
+      `setTimeout(() => { require("node:fs").writeFileSync(${JSON.stringify(marker)}, "written"); console.log("{}"); }, 1000);\n`,
+    );
+    writeFileSync(
+      join(eventDir, "20-reads.js"),
+      `const fs = require("node:fs"); const seen = fs.existsSync(${JSON.stringify(marker)}); setTimeout(() => console.log(JSON.stringify({ additionalContext: seen ? "saw it" : "too early" })), 1000);\n`,
+    );
+
+    const result = await runHooks(hooksDir, "post-tool-use", {}, 1500);
+    assert.equal(result.additionalContext, "saw it");
+  });
+
+  it("keeps a successful hook's stderr in the log", async () => {
+    // The shipped pre-prompt hooks report a failed daemon request in the context and
+    // exit 0; their stderr line is the only trace of it in mind.log.
+    const scriptDir = join(testDir, "stderr-ok");
+    mkdirSync(scriptDir, { recursive: true });
+    const script = join(scriptDir, "warns.js");
+    writeFileSync(script, "console.error('daemon answered 503'); console.log('{}');\n");
+
+    const logged = await captureLog(async () => {
+      const result = await executeHook(script, {});
+      assert.equal(result.failure, undefined);
+    });
+    assert.match(logged, /warns\.js: daemon answered 503/, `log was: ${logged}`);
   });
 });

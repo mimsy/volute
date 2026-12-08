@@ -9,6 +9,7 @@ import { isShuttingDown } from "../lib/daemon/shutdown-state.js";
 import { normalizeTrailingSlash } from "../lib/extensions.js";
 import { UnparseableConfigError } from "../lib/mind/volute-config.js";
 import { checkForUpdateCached, getCurrentVersion } from "../lib/update-check.js";
+import { trackInFlight } from "../lib/util/event-loop-lag.js";
 import log from "../lib/util/logger.js";
 import auth from "./api/auth.js";
 import backupRoutes from "./api/backup.js";
@@ -78,13 +79,23 @@ app.notFound((c) => {
 });
 
 // Request logging
+// A slow *successful* request is logged too: on a stalled host, requests that still
+// succeed after seconds are the evidence (#1433). A `?wait=` long-poll is slow by design.
+const SLOW_REQUEST_MS = 1000;
 app.use("*", async (c, next) => {
   const start = Date.now();
-  await next();
+  const done = trackInFlight(`${c.req.method} ${c.req.path}`);
+  try {
+    await next();
+  } finally {
+    done();
+  }
   const duration = Date.now() - start;
   const data = { method: c.req.method, path: c.req.path, status: c.res.status, duration };
   if (c.res.status >= 400) {
     httpLog.warn("request error", data);
+  } else if (duration >= SLOW_REQUEST_MS && c.req.query("wait") === undefined) {
+    httpLog.warn("slow request", data);
   } else {
     httpLog.debug("request", data);
   }
