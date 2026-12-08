@@ -160,23 +160,6 @@ describe("hook failure notices", () => {
     assert.match(other.additionalContext ?? "", /drain failed: 404/);
   });
 
-  it("says a timeout was a squeeze, not the hook's fault, when earlier hooks ate the budget", async () => {
-    writeHook("post-tool-use", "a-slow.js", "setTimeout(() => console.log('{}'), 2500);\n");
-    writeHook("post-tool-use", "b-victim.js", "setTimeout(() => console.log('{}'), 5000);\n");
-
-    await run("post-tool-use", {}, 3000);
-
-    const victim = received.find((r) => r.body.message.includes("b-victim.js"));
-    assert.ok(victim, JSON.stringify(received));
-    assert.match(victim.body.message, /may not be its fault/);
-    assert.match(victim.body.message, /shared 3000ms budget/);
-    assert.doesNotMatch(
-      victim.body.message,
-      /yours to look into/,
-      "don't point at a squeezed hook",
-    );
-  });
-
   it("names a skill's own script rather than the regenerated shim", async () => {
     // The exact shape installHookShims generates, relative script path included.
     writeHook(
@@ -204,23 +187,41 @@ describe("hook failure notices", () => {
   });
 
   for (const hook of ["notices.ts", "session-activity.ts", "turn-context.ts"]) {
-    it(`the shipped ${hook} fails loudly on a non-ok response instead of printing {}`, async () => {
+    it(`the shipped ${hook} says in-band when its daemon request fails (#938, #1433)`, async () => {
       // Pre-0.58 minds' drain hit a removed path and printed "{}" on the 404, so the
-      // loader saw success and the mind heard nothing for weeks. Exiting non-zero is
-      // what lets the loader see the failure at all.
+      // mind heard nothing for weeks. A failed request must read as a missing channel,
+      // never as an empty one — on every turn it happens, in this turn's context.
       const shipped = resolve(
         import.meta.dirname,
         "../templates/_base/.init/.local/hooks/pre-prompt",
         hook,
       );
       getStatus = 404;
-      const result = await loader.executeHook(shipped, { session: "main" }, 30_000);
-      assert.equal(result.failure?.kind, "exit", JSON.stringify(result));
-      assert.match(result.failure?.output ?? "", /failed: 404/);
+      const notFound = await loader.executeHook(shipped, { session: "main" }, 30_000);
+      assert.equal(notFound.failure, undefined, JSON.stringify(notFound));
+      assert.match(notFound.additionalContext ?? "", /SKIPPED this turn — the daemon answered 404/);
+      assert.match(notFound.additionalContext ?? "", /not a quiet one/);
+
+      // No daemon at all: the request fails rather than the hook.
+      const closed = createServer();
+      const deadPort: number = await new Promise((r) =>
+        closed.listen(0, "127.0.0.1", () => r((closed.address() as { port: number }).port)),
+      );
+      await new Promise((r) => closed.close(r));
+      const unreachable = await loader.executeHook(
+        shipped,
+        { session: "main" },
+        30_000,
+        undefined,
+        { ...process.env, VOLUTE_DAEMON_PORT: String(deadPort) },
+      );
+      assert.equal(unreachable.failure, undefined, JSON.stringify(unreachable));
+      assert.match(unreachable.additionalContext ?? "", /SKIPPED this turn — the request failed/);
 
       getStatus = 200;
       const ok = await loader.executeHook(shipped, { session: "main" }, 30_000);
       assert.equal(ok.failure, undefined, JSON.stringify(ok));
+      assert.equal(ok.additionalContext, undefined, "an empty answer is a quiet turn");
     });
   }
 

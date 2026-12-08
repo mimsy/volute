@@ -49,6 +49,7 @@ import {
 } from "./lib/skills.js";
 import { reportStaleApiPaths } from "./lib/template/stale-api-paths.js";
 import { reportUnresolvedEnabledModels } from "./lib/unresolved-models.js";
+import { startEventLoopLagMonitor } from "./lib/util/event-loop-lag.js";
 import { cleanExpiredLogs } from "./lib/util/history-cleanup.js";
 import log from "./lib/util/logger.js";
 import { RotatingLog } from "./lib/util/rotating-log.js";
@@ -638,6 +639,9 @@ export async function startDaemon(opts: {
   // ...and re-run that cleanup hourly so retention is actually enforced on a
   // long-lived daemon, not just once at startup.
   maintenanceInterval = startMaintenanceInterval();
+
+  // A stalled event loop stalls every mind's hooks at once; log it when it happens (#1433).
+  startEventLoopLagMonitor();
 
   // When the daemon rotates a provider's OAuth token, push the fresh token into
   // running minds so they don't refresh the rotating grant independently (which
