@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.69.0](https://github.com/mimsy/volute/compare/volute-v0.68.0...volute-v0.69.0) (2026-12-08)
+
+
+### Features
+
+* add antigravity template using agy acp ([#1446](https://github.com/mimsy/volute/issues/1446)) ([4363e48](https://github.com/mimsy/volute/commit/4363e48db1e6f28356fd14dc2aa7fc47e957e013))
+
+
+### Bug Fixes
+
+* **deps:** update dependency @anthropic-ai/claude-agent-sdk to v0.3.337 ([#1435](https://github.com/mimsy/volute/issues/1435)) ([1c359c6](https://github.com/mimsy/volute/commit/1c359c6efbbb2d8a74587fd35fb0786ae46bfa7a))
+* one slow pre-prompt hook no longer starves the others ([#1451](https://github.com/mimsy/volute/issues/1451)) ([dfce267](https://github.com/mimsy/volute/commit/dfce267520ed5b83b78b2bf36251ee2764c88b94))
+* stop summarizing the feed digest as a mind, which rewrote its rollups every 5 minutes ([#1455](https://github.com/mimsy/volute/issues/1455)) ([3d7632e](https://github.com/mimsy/volute/commit/3d7632eeae3e32b1846226293e84eb66d3956b6e))
+* tell minds when a saved token from an earlier run is refused (cron scripts) ([#1449](https://github.com/mimsy/volute/issues/1449)) ([c865b73](https://github.com/mimsy/volute/commit/c865b73e3c945482243a8e066c354758fad6f981))
+* treat an expired or revoked OAuth sign-in as needing host re-auth, and stop retrying it every minute ([#1450](https://github.com/mimsy/volute/issues/1450)) ([d67aba8](https://github.com/mimsy/volute/commit/d67aba863b562b59340077d752e64572e57115bf))
+
 ## [0.68.0](https://github.com/mimsy/volute/compare/volute-v0.67.0...volute-v0.68.0) (2026-11-19)
 
 
