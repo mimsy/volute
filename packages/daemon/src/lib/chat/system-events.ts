@@ -170,6 +170,8 @@ export function eventLabel(type: string, meta: Record<string, unknown> | null | 
           return s("reason")
             ? `Skill no longer shipped: ${s("reason")}`
             : "Skill no longer shipped";
+        case "stale_token":
+          return "Old token refused";
         default:
           return "Notice";
       }
@@ -193,6 +195,7 @@ export const NOTICE_KINDS = [
   "hook_failed",
   "skill_conflict",
   "skill_retired",
+  "stale_token",
 ] as const;
 
 export type NoticeKind = (typeof NOTICE_KINDS)[number];

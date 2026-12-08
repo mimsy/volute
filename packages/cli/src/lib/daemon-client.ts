@@ -1,7 +1,8 @@
-import { existsSync, readFileSync } from "node:fs";
+import { accessSync, constants, existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { Agent } from "undici";
+import { mindHomeOwner, outsideRunMessage, staleMindTokenMessage } from "./mind-token-hints.js";
 import { detectSystemInstallHint } from "./system-install.js";
 
 // Long-running daemon operations (upgrade, create, import) run `npm install`
@@ -60,6 +61,16 @@ function readDaemonConfig(): DaemonConfig {
   }
 
   const configPath = resolve(voluteSystemDir(), "daemon.json");
+  // A mind's script run outside its runs (its crontab) — with no VOLUTE_*, or with a
+  // token but not the rest — can't use the host's connection details; rather than
+  // "try sudo", tell it what can work (#1448).
+  if (!canRead(configPath)) {
+    const mind = mindHomeOwner();
+    if (mind || process.env.VOLUTE_MIND_TOKEN) {
+      console.error(outsideRunMessage(mind));
+      process.exit(1);
+    }
+  }
   if (!existsSync(configPath)) {
     // If a system service is installed, the issue is likely VOLUTE_HOME not being set
     const hint = detectSystemInstallHint();
@@ -80,6 +91,15 @@ function readDaemonConfig(): DaemonConfig {
       console.error("Volute is not running. Start with: volute up");
     }
     process.exit(1);
+  }
+}
+
+function canRead(path: string): boolean {
+  try {
+    accessSync(path, constants.R_OK);
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -182,10 +202,13 @@ export async function daemonFetch(path: string, options?: RequestInit): Promise<
       !path.startsWith("/api/v1/auth/") &&
       !path.startsWith("/api/v1/setup/")
     ) {
-      if (cliSession) {
+      if (daemonToken) {
+        console.error(staleMindTokenMessage());
+      } else if (cliSession) {
         console.error("Session expired. Run `volute login` again.");
       } else {
-        console.error("Not logged in. Run `volute login` first.");
+        const mind = mindHomeOwner();
+        console.error(mind ? outsideRunMessage(mind) : "Not logged in. Run `volute login` first.");
       }
       process.exit(1);
     }

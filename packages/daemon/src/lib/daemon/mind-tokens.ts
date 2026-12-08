@@ -18,6 +18,7 @@ export function revokeMindToken(mindName: string): void {
   if (token) {
     tokenToMind.delete(token);
     mindToToken.delete(mindName);
+    rememberRevoked(token, mindName);
   }
 }
 
@@ -89,4 +90,42 @@ export function resolveScriptToken(token: string): string | null {
 /** Test seam: a script token's current expiry, for asserting the sliding window. */
 export function scriptTokenExpiryForTest(token: string): number | undefined {
   return scriptTokens.get(token)?.expiresAt;
+}
+
+/**
+ * Mind tokens this daemon issued and later revoked, and whose they were (#1448).
+ *
+ * A mind that saves `VOLUTE_MIND_TOKEN` for an OS cron job gets a 401 on every call
+ * after its next restart, and nothing tells it: the failure lands in its own
+ * script's log, if it keeps one. Remembering whose a revoked token was is what lets
+ * the daemon tell the mind instead.
+ *
+ * This set names an owner and never authenticates anything: `resolvePrincipal`
+ * doesn't consult it, and the only reader is the 401 path, after authentication has
+ * already failed. It is in memory, so a daemon restart forgets it — a token revoked
+ * by that restart is unrecognised, and only revocations within one daemon run are
+ * caught. Bounded, oldest out: a mind restarting daily leaves one entry a day.
+ * Script tokens are deliberately left out — a mind running a script every few
+ * minutes would flush the list within a day, and the mind's own token is the one
+ * that gets saved for an OS crontab.
+ */
+const REVOKED_TOKEN_LIMIT = 256;
+const revokedTokens = new Map<string, string>();
+
+function rememberRevoked(token: string, mindName: string): void {
+  revokedTokens.set(token, mindName);
+  if (revokedTokens.size > REVOKED_TOKEN_LIMIT) {
+    const oldest = revokedTokens.keys().next().value;
+    if (oldest !== undefined) revokedTokens.delete(oldest);
+  }
+}
+
+/** The mind a revoked token was issued to, or null. Never a credential check. */
+export function revokedTokenOwner(token: string): string | null {
+  return revokedTokens.get(token) ?? null;
+}
+
+/** Drop a revoked token once its owner has been told about it. */
+export function forgetRevokedToken(token: string): void {
+  revokedTokens.delete(token);
 }
