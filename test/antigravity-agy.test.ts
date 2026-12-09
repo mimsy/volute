@@ -7,24 +7,41 @@ import {
   readFileSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { eq } from "drizzle-orm";
 import {
   getAntigravityModels,
+  hasAntigravityOAuthFile,
+  hasSystemAntigravityAuth,
   isAgyAvailable,
+  systemAntigravityAuthDir,
 } from "../packages/daemon/src/lib/antigravity-catalog.js";
+import { createUser } from "../packages/daemon/src/lib/auth.js";
 import { mindEnvPath, writeEnv } from "../packages/daemon/src/lib/config/env.js";
 import { readGlobalConfig, writeGlobalConfig } from "../packages/daemon/src/lib/config/setup.js";
+import {
+  clearSystemAntigravityAuth,
+  closeAllAntigravityLogins,
+  getMindAntigravityAuthStatus,
+  startAntigravityLogin,
+  syncSystemAntigravityAuthToMind,
+} from "../packages/daemon/src/lib/daemon/antigravity-auth.js";
 import {
   closeAllAntigravityCompletions,
   completeWithAntigravity,
 } from "../packages/daemon/src/lib/daemon/antigravity-complete.js";
 import { antigravityApiKey } from "../packages/daemon/src/lib/daemon/consolidation.js";
+import { getDb } from "../packages/daemon/src/lib/db.js";
+import { addMind, mindDir, removeMind } from "../packages/daemon/src/lib/mind/registry.js";
+import { users } from "../packages/daemon/src/lib/schema.js";
 import { composeTemplate, MECHANICS_DOCS } from "../packages/daemon/src/lib/template/template.js";
+import { createSession, deleteSession } from "../packages/daemon/src/web/middleware/auth.js";
 
 /**
  * The antigravity harness driven against a fake `agy` on PATH: a script that speaks just
@@ -34,9 +51,45 @@ import { composeTemplate, MECHANICS_DOCS } from "../packages/daemon/src/lib/temp
  */
 const FAKE_AGY = `#!/usr/bin/env node
 const fs = require("node:fs");
+const path = require("node:path");
 const dir = process.env.VOLUTE_FAKE_AGY_DIR;
 const log = (entry) =>
   fs.appendFileSync(dir + "/log.jsonl", JSON.stringify({ pid: process.pid, argv: process.argv.slice(2), ...entry }) + "\\n");
+
+// Handle \`agy acp --login --gemini-dir <dir>\`
+const args = process.argv.slice(2);
+if (args.includes("--login")) {
+  log({ method: "login", noBrowser: process.env.NO_BROWSER });
+  const gdIdx = args.indexOf("--gemini-dir");
+  const geminiDir = gdIdx >= 0 ? args[gdIdx + 1] : null;
+  process.stdout.write(
+    "Open this link in a browser to log in with Google:\\n\\n" +
+      "  https://accounts.google.com/o/oauth2/auth?client_id=fake&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback\\n\\n" +
+      "Then paste the authorization code, or the full URL of the page you land on, and press Enter:\\n"
+  );
+  let input = "";
+  process.stdin.on("data", (chunk) => {
+    input += chunk.toString();
+    const nl = input.indexOf("\\n");
+    if (nl < 0) return;
+    const code = input.slice(0, nl).trim();
+    if (!code || code.includes("bad-code")) {
+      process.stdout.write("\\ncouldn't log in: token exchange failed: invalid_grant\\n");
+      process.exit(1);
+    }
+    if (geminiDir) {
+      const appDir = path.join(geminiDir, "antigravity-cli");
+      fs.mkdirSync(path.join(appDir, "log"), { recursive: true });
+      fs.writeFileSync(path.join(appDir, "oauth_creds.json"), JSON.stringify({ code }));
+      fs.writeFileSync(path.join(appDir, "conversation_summaries.db"), "sqlite");
+      fs.writeFileSync(path.join(appDir, "log", "login.log"), "debug");
+    }
+    process.stdout.write("\\nLogged in!\\n");
+    process.exit(0);
+  });
+  return;
+}
+
 const mode = () => fs.readFileSync(dir + "/mode", "utf-8").trim();
 const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\\n");
 let sessions = 0;
@@ -142,6 +195,8 @@ before(() => {
 });
 
 after(async () => {
+  closeAllAntigravityLogins();
+  clearSystemAntigravityAuth();
   await closeAllAntigravityCompletions();
   process.env.PATH = savedPath;
   delete process.env.VOLUTE_FAKE_AGY_DIR;
@@ -307,5 +362,241 @@ describe("mechanics docs", () => {
     for (const doc of Object.values(MECHANICS_DOCS)) {
       assert.ok(gitignore.includes(`!home/${doc}`), `home/${doc} is un-ignored`);
     }
+  });
+});
+
+describe("antigravity UI login and credential sync", () => {
+  const ADMIN_USER = "agy-ui-auth-admin";
+  const MIND_NAME = "agy-ui-auth-mind";
+  let cookie: string;
+  let testMindDir: string;
+
+  before(async () => {
+    clearSystemAntigravityAuth();
+    const db = await getDb();
+    await db.delete(users).where(eq(users.username, ADMIN_USER));
+    const user = await createUser(ADMIN_USER, "pass");
+    cookie = await createSession(user.id);
+
+    testMindDir = mindDir(MIND_NAME);
+    mkdirSync(resolve(testMindDir, "home"), { recursive: true });
+    await removeMind(MIND_NAME).catch(() => {});
+    await addMind(MIND_NAME, 49999, "sprouted", "antigravity");
+  });
+
+  after(async () => {
+    closeAllAntigravityLogins();
+    clearSystemAntigravityAuth();
+    if (cookie) await deleteSession(cookie);
+    const db = await getDb();
+    await db.delete(users).where(eq(users.username, ADMIN_USER));
+    await removeMind(MIND_NAME).catch(() => {});
+    rmSync(testMindDir, { recursive: true, force: true });
+  });
+
+  it("extracts Google OAuth URL, accepts code via stdin, and rejects on bad code", async () => {
+    clearSystemAntigravityAuth();
+    let seenUrl = "";
+    const okSession = await startAntigravityLogin({
+      onUrl: (u) => {
+        seenUrl = u;
+      },
+    });
+    assert.ok(await waitFor(() => seenUrl.startsWith("https://accounts.google.com/")));
+    okSession.submitCode("good-auth-code");
+    await okSession.done;
+    assert.equal(hasSystemAntigravityAuth(), true);
+
+    // Bad code surfaces the agy error message
+    let seenErrUrl = "";
+    const badSession = await startAntigravityLogin({
+      onUrl: (u) => {
+        seenErrUrl = u;
+      },
+    });
+    assert.ok(await waitFor(() => seenErrUrl.startsWith("https://accounts.google.com/")));
+    badSession.submitCode("bad-code");
+    await assert.rejects(badSession.done, /invalid_grant/);
+  });
+
+  it("kills the agy login subprocess cleanly on abort", async () => {
+    clearLog();
+    const ac = new AbortController();
+    let gotUrl = false;
+    const session = await startAntigravityLogin({
+      signal: ac.signal,
+      onUrl: () => {
+        gotUrl = true;
+      },
+    });
+    assert.ok(await waitFor(() => gotUrl));
+    const loginPid = logged().find((l) => l.method === "login")?.pid;
+    assert.ok(loginPid);
+    ac.abort();
+    await assert.rejects(session.done, /cancelled/i);
+    assert.ok(await waitFor(() => !alive(loginPid)), "aborted login agy process is reaped");
+  });
+
+  it("syncs system auth to a mind (skipping logs/dbs) and respects newer per-mind tokens", async () => {
+    // Ensure system auth exists from a fresh login
+    clearSystemAntigravityAuth();
+    let gotUrl = false;
+    const session = await startAntigravityLogin({
+      onUrl: () => {
+        gotUrl = true;
+      },
+    });
+    assert.ok(await waitFor(() => gotUrl));
+    session.submitCode("sys-token-1");
+    await session.done;
+
+    const mind = mkdtempSync(resolve(tmpdir(), "agy-sync-mind-"));
+    try {
+      const synced = await syncSystemAntigravityAuthToMind(mind, "sync-test");
+      assert.equal(synced, true);
+      const tokenPath = resolve(mind, ".mind/gemini/antigravity-cli/oauth_creds.json");
+      assert.equal(JSON.parse(readFileSync(tokenPath, "utf-8")).code, "sys-token-1");
+      assert.equal(
+        existsSync(resolve(mind, ".mind/gemini/antigravity-cli/conversation_summaries.db")),
+        false,
+        "SQLite db is not copied",
+      );
+      assert.equal(
+        existsSync(resolve(mind, ".mind/gemini/antigravity-cli/log/login.log")),
+        false,
+        "logs are not copied",
+      );
+
+      // A newer per-mind token is preserved across restarts
+      writeFileSync(tokenPath, JSON.stringify({ code: "mind-own-token" }));
+      const future = new Date(Date.now() + 60_000);
+      utimesSync(tokenPath, future, future);
+      assert.equal(await syncSystemAntigravityAuthToMind(mind, "sync-test"), false);
+      assert.equal(JSON.parse(readFileSync(tokenPath, "utf-8")).code, "mind-own-token");
+
+      // Re-authenticating system auth with an even newer mtime pushes the update
+      const sysTokenPath = resolve(systemAntigravityAuthDir(), "antigravity-cli/oauth_creds.json");
+      writeFileSync(sysTokenPath, JSON.stringify({ code: "sys-token-2" }));
+      const evenLater = new Date(Date.now() + 120_000);
+      utimesSync(sysTokenPath, evenLater, evenLater);
+      assert.equal(await syncSystemAntigravityAuthToMind(mind, "sync-test"), true);
+      assert.equal(JSON.parse(readFileSync(tokenPath, "utf-8")).code, "sys-token-2");
+    } finally {
+      rmSync(mind, { recursive: true, force: true });
+    }
+  });
+
+  it("authenticates Antigravity system-wide and per-mind through the web API", async () => {
+    clearSystemAntigravityAuth();
+    const { default: app } = await import("../packages/daemon/src/web/app.js");
+    const headers = {
+      Cookie: `volute_session=${cookie}`,
+      Origin: "http://localhost",
+      "Content-Type": "application/json",
+    };
+
+    // 1. System-level Antigravity OAuth through /api/v1/system/ai/oauth/*
+    const started = await app.request("/api/v1/system/ai/oauth/start", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ provider: "antigravity" }),
+    });
+    assert.equal(started.status, 200);
+    const startBody = (await started.json()) as {
+      flowId: string;
+      url?: string;
+      needsManualCode?: boolean;
+    };
+    assert.ok(startBody.flowId);
+    assert.match(startBody.url ?? "", /^https:\/\/accounts\.google\.com\//);
+    assert.equal(startBody.needsManualCode, true);
+
+    const submitted = await app.request(`/api/v1/system/ai/oauth/code/${startBody.flowId}`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        code: "https://antigravity.google/oauth-callback?code=web-sys-code",
+      }),
+    });
+    assert.equal(submitted.status, 200);
+
+    let statusBody: { status: string } = { status: "pending" };
+    for (let i = 0; i < 40; i++) {
+      const res = await app.request(`/api/v1/system/ai/oauth/status/${startBody.flowId}`, {
+        headers,
+      });
+      statusBody = (await res.json()) as { status: string };
+      if (statusBody.status !== "pending") break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(
+      statusBody.status,
+      "complete",
+      `expected complete, got ${JSON.stringify(statusBody)}`,
+    );
+
+    const provRes = await app.request("/api/v1/system/ai/providers", { headers });
+    assert.equal(provRes.status, 200);
+    const providers = (await provRes.json()) as Array<{
+      id: string;
+      oauth: boolean;
+      configured: boolean;
+      authMethod: string | null;
+    }>;
+    const agy = providers.find((p) => p.id === "antigravity");
+    assert.ok(agy);
+    assert.equal(agy.oauth, true);
+    assert.equal(agy.configured, true);
+    assert.equal(agy.authMethod, "oauth");
+
+    // Mind sees system auth before having its own token
+    const mindAuthSys = await app.request(`/api/v1/minds/${MIND_NAME}/auth`, { headers });
+    assert.equal(mindAuthSys.status, 200);
+    assert.deepEqual(await mindAuthSys.json(), {
+      supported: true,
+      authenticated: true,
+      source: "system",
+      agyAvailable: true,
+    });
+
+    // 2. Per-mind Antigravity OAuth through /api/v1/system/ai/oauth/start with { mind }
+    const mindStart = await app.request("/api/v1/system/ai/oauth/start", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ provider: "antigravity", mind: MIND_NAME }),
+    });
+    assert.equal(mindStart.status, 200);
+    const mindStartBody = (await mindStart.json()) as { flowId: string; url?: string };
+    assert.match(mindStartBody.url ?? "", /^https:\/\/accounts\.google\.com\//);
+
+    const mindCode = await app.request(`/api/v1/system/ai/oauth/code/${mindStartBody.flowId}`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ code: "mind-specific-code" }),
+    });
+    assert.equal(mindCode.status, 200);
+
+    let mindFlowStatus = "pending";
+    for (let i = 0; i < 30; i++) {
+      const res = await app.request(`/api/v1/system/ai/oauth/status/${mindStartBody.flowId}`, {
+        headers,
+      });
+      mindFlowStatus = ((await res.json()) as { status: string }).status;
+      if (mindFlowStatus !== "pending") break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(mindFlowStatus, "complete");
+    assert.equal(await hasAntigravityOAuthFile(MIND_NAME), true);
+
+    const mindAuthDirect = await getMindAntigravityAuthStatus(MIND_NAME);
+    assert.equal(mindAuthDirect.source, "mind");
+
+    // 3. Removing the provider clears stored system Antigravity auth
+    const delRes = await app.request("/api/v1/system/ai/providers/antigravity", {
+      method: "DELETE",
+      headers,
+    });
+    assert.equal(delRes.status, 200);
+    assert.equal(hasSystemAntigravityAuth(), false);
   });
 });

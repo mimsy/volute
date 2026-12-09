@@ -1,8 +1,18 @@
 <script lang="ts">
 import type { MindConfig } from "@volute/api";
-import { ErrorMessage, Input, Select, SettingRow, Toggle } from "@volute/ui";
+import { ErrorMessage, Input, Modal, Select, SettingRow, Toggle } from "@volute/ui";
 import { onMount } from "svelte";
-import { type AiModel, fetchAiModels, fetchMindConfig, updateMindConfig } from "../../lib/client";
+import {
+  type AiModel,
+  fetchAiModels,
+  fetchMindAuthStatus,
+  fetchMindConfig,
+  type MindAuthStatus,
+  pollAiOAuthStatus,
+  startAiOAuth,
+  submitAiOAuthCode,
+  updateMindConfig,
+} from "../../lib/client";
 import { parsePositiveInt } from "../../lib/spend-format";
 import SpendCapInput from "../SpendCapInput.svelte";
 
@@ -24,6 +34,108 @@ let editCompaction: string | number = $state("");
 let unescapeNewlines = $state(false);
 let error = $state("");
 let saving: string | null = $state(null);
+
+// Antigravity per-mind auth state
+let authStatus: MindAuthStatus | null = $state(null);
+let showAuthModal = $state(false);
+let authFlowId = $state("");
+let authUrl = $state("");
+let authPolling = $state(false);
+let authStarting = $state(false);
+let authCodeInput = $state("");
+let authCodeSubmitting = $state(false);
+let authError = $state("");
+
+function resetAuthModal() {
+  showAuthModal = false;
+  authFlowId = "";
+  authUrl = "";
+  authPolling = false;
+  authStarting = false;
+  authCodeInput = "";
+  authCodeSubmitting = false;
+  authError = "";
+}
+
+async function startMindAuth() {
+  resetAuthModal();
+  showAuthModal = true;
+  authStarting = true;
+  try {
+    const result = await startAiOAuth("antigravity", { mind: name });
+    authFlowId = result.flowId;
+    authPolling = true;
+    if (result.url) {
+      authUrl = result.url;
+      window.open(result.url, "_blank");
+    }
+    pollMindAuth();
+  } catch (err) {
+    authError = err instanceof Error ? err.message : "Authentication failed";
+  }
+  authStarting = false;
+}
+
+async function pollMindAuth() {
+  let errors = 0;
+  while (authPolling) {
+    await new Promise((r) => setTimeout(r, 2500));
+    if (!authPolling) return;
+    try {
+      const status = await pollAiOAuthStatus(authFlowId);
+      errors = 0;
+      if (status.url && !authUrl) {
+        authUrl = status.url;
+      }
+      if (status.status === "complete") {
+        resetAuthModal();
+        authStatus = await fetchMindAuthStatus(name).catch(() => authStatus);
+        return;
+      }
+      if (status.status === "error") {
+        authPolling = false;
+        authCodeSubmitting = false;
+        authError = status.error ?? "Authentication failed";
+        return;
+      }
+    } catch {
+      errors++;
+      if (errors >= 5) {
+        authPolling = false;
+        authCodeSubmitting = false;
+        authError = "Lost connection while waiting for authentication";
+        return;
+      }
+    }
+  }
+}
+
+async function submitMindAuthCode() {
+  if (!authCodeInput.trim() || !authFlowId) return;
+  authError = "";
+  authCodeSubmitting = true;
+  try {
+    await submitAiOAuthCode(authFlowId, authCodeInput.trim());
+    authCodeInput = "";
+  } catch (err) {
+    authError = err instanceof Error ? err.message : "Failed to submit code";
+    authCodeSubmitting = false;
+  }
+}
+
+function handleMindAuthCodeInput() {
+  const val = authCodeInput.trim();
+  if (val && /^https?:\/\//.test(val)) {
+    submitMindAuthCode();
+  }
+}
+
+function authStatusLabel(status: MindAuthStatus): string {
+  if (status.source === "mind") return "Signed in (mind)";
+  if (status.source === "system") return "Signed in (system)";
+  if (status.source === "api_key") return "API key";
+  return "Not signed in";
+}
 
 const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh"] as const;
 
@@ -140,9 +252,16 @@ function handleSliderChange(e: Event) {
 
 onMount(async () => {
   try {
-    const [c, m] = await Promise.all([fetchMindConfig(name), fetchAiModels()]);
+    const [c, m, a] = await Promise.all([
+      fetchMindConfig(name),
+      fetchAiModels(),
+      template === "antigravity"
+        ? fetchMindAuthStatus(name).catch(() => null)
+        : Promise.resolve(null),
+    ]);
     config = c;
     models = m;
+    authStatus = a;
     loadEditFields(c);
   } catch (e) {
     error = e instanceof Error ? e.message : "Failed to load config";
@@ -154,6 +273,25 @@ onMount(async () => {
   {#if template}
     <SettingRow label="Template">
       <span class="template-badge">{template}</span>
+    </SettingRow>
+  {/if}
+
+  {#if template === "antigravity" && authStatus?.supported}
+    <SettingRow label="Auth">
+      <div class="auth-row">
+        <span class="auth-status" class:unauthed={!authStatus.authenticated}>
+          {authStatusLabel(authStatus)}
+        </span>
+        <button
+          type="button"
+          class="auth-btn"
+          onclick={startMindAuth}
+          disabled={!authStatus.agyAvailable}
+          title={authStatus.agyAvailable ? undefined : "Install the agy CLI on the host first"}
+        >
+          {authStatus.authenticated ? "Re-authenticate" : "Sign in"}
+        </button>
+      </div>
     </SettingRow>
   {/if}
 
@@ -226,6 +364,37 @@ onMount(async () => {
   <ErrorMessage message={error} />
 {/if}
 
+{#if showAuthModal}
+  <Modal onClose={resetAuthModal} size="420px" title="Sign in with Antigravity — {name}">
+    <div class="auth-modal-body">
+      {#if authCodeSubmitting}
+        <span class="auth-dim">Verifying...</span>
+      {:else if authUrl}
+        <div class="oauth-steps">
+          <div class="oauth-step"><span class="step-num">1</span> Authorize in the opened window</div>
+          <a href={authUrl} target="_blank" rel="noopener" class="oauth-link">{authUrl}</a>
+          <div class="oauth-step"><span class="step-num">2</span> Copy the code or redirect URL and paste below</div>
+        </div>
+        <form class="auth-code-form" onsubmit={(e) => { e.preventDefault(); submitMindAuthCode(); }}>
+          <input
+            type="text"
+            bind:value={authCodeInput}
+            oninput={handleMindAuthCodeInput}
+            placeholder="Paste the code or redirect URL here"
+            class="auth-text-input"
+          />
+          <button type="submit" class="auth-submit-btn" disabled={!authCodeInput.trim()}>Submit</button>
+        </form>
+      {:else if authStarting || authPolling}
+        <span class="auth-dim">Starting Antigravity sign-in...</span>
+      {/if}
+      {#if authError}
+        <ErrorMessage message={authError} />
+      {/if}
+    </div>
+  </Modal>
+{/if}
+
 <style>
   .cap-hint {
     font-size: 11px;
@@ -257,6 +426,118 @@ onMount(async () => {
     padding: 2px 8px;
     border-radius: var(--radius);
   }
+
+  .auth-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .auth-status {
+    font-size: 12px;
+    color: var(--text-1);
+    background: var(--bg-3);
+    padding: 2px 8px;
+    border-radius: var(--radius);
+  }
+
+  .auth-status.unauthed {
+    color: var(--red);
+  }
+
+  .auth-btn {
+    font-family: inherit;
+    font-size: 12px;
+    padding: 3px 10px;
+    background: var(--accent-dim);
+    color: var(--accent);
+    border: 1px solid var(--accent-border);
+    border-radius: var(--radius);
+    cursor: pointer;
+  }
+
+  .auth-btn:hover:not(:disabled) { border-color: var(--accent); }
+  .auth-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+  .auth-modal-body {
+    padding: 16px 20px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .auth-dim {
+    font-size: 12px;
+    color: var(--text-2);
+  }
+
+  .oauth-steps {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .oauth-step {
+    font-size: 13px;
+    color: var(--text-1);
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+  }
+
+  .step-num {
+    font-size: 11px;
+    font-weight: 600;
+    width: 18px;
+    height: 18px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 50%;
+    background: var(--bg-3);
+    color: var(--text-2);
+    flex-shrink: 0;
+  }
+
+  .oauth-link {
+    color: var(--accent);
+    font-size: 13px;
+    word-break: break-all;
+  }
+
+  .auth-code-form {
+    display: flex;
+    gap: 6px;
+  }
+
+  .auth-text-input {
+    flex: 1;
+    padding: 8px 10px;
+    background: var(--bg-3);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    color: var(--text-0);
+    font-size: 13px;
+    font-family: inherit;
+    outline: none;
+    box-sizing: border-box;
+  }
+
+  .auth-text-input:focus { border-color: var(--border-bright); }
+
+  .auth-submit-btn {
+    padding: 8px 16px;
+    background: var(--accent-dim);
+    color: var(--accent);
+    border: 1px solid var(--accent-border);
+    border-radius: var(--radius);
+    font-size: 13px;
+    font-family: inherit;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .auth-submit-btn:disabled { opacity: 0.4; cursor: default; }
 
   /* Thinking slider */
   .slider-control {
