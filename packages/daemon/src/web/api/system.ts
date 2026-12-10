@@ -26,15 +26,28 @@ import {
   saveProviderConfig,
   setEnabledModels,
 } from "../../lib/ai-service.js";
-import { ANTIGRAVITY_PROVIDER_ID, isAgyAvailable } from "../../lib/antigravity-catalog.js";
+import {
+  ANTIGRAVITY_PROVIDER_ID,
+  hasSystemAntigravityAuth,
+  isAgyAvailable,
+  resolveMindBaseDir,
+} from "../../lib/antigravity-catalog.js";
 import { getSpiritName, readGlobalConfig, writeGlobalConfig } from "../../lib/config/setup.js";
 import {
   deleteSystemsConfig,
   readSystemsConfig,
   writeSystemsConfig,
 } from "../../lib/config/systems-config.js";
+import {
+  clearSystemAntigravityAuth,
+  startAntigravityLogin,
+} from "../../lib/daemon/antigravity-auth.js";
+import {
+  closeAllAntigravityCompletions,
+  closeAntigravityCompletionForMind,
+} from "../../lib/daemon/antigravity-complete.js";
 import { getCredentialRecovery } from "../../lib/daemon/credential-recovery.js";
-import { getMindManager, tryGetMindManager } from "../../lib/daemon/mind-manager.js";
+import { tryGetMindManager } from "../../lib/daemon/mind-manager.js";
 import { getSpendBudget } from "../../lib/daemon/spend-budget.js";
 import { activeTurnCount, activeTurnSlots, getTurnLimits } from "../../lib/daemon/turn-slots.js";
 import { countCappedMinds, findMind } from "../../lib/mind/registry.js";
@@ -432,14 +445,22 @@ const app = new Hono<AuthEnv>()
       };
     });
 
-    // Synthetic local-CLI provider for the Antigravity harness (`agy acp`).
+    // Synthetic local-CLI provider for the Antigravity harness (`agy acp`),
+    // authenticated through Google AI Ultra OAuth via `agy acp --login`.
     const agyConfig = ai?.providers[ANTIGRAVITY_PROVIDER_ID];
+    const hasSystemAgyAuth = hasSystemAntigravityAuth();
     result.push({
       id: ANTIGRAVITY_PROVIDER_ID,
-      oauth: false,
-      oauthName: "Antigravity CLI",
-      configured: Boolean(agyConfig?.cli || agyConfig?.apiKey),
-      authMethod: agyConfig?.cli ? "cli" : agyConfig?.apiKey ? "api_key" : null,
+      oauth: true,
+      oauthName: "Antigravity (Google AI Ultra)",
+      configured: Boolean(agyConfig?.cli || agyConfig?.apiKey || hasSystemAgyAuth),
+      authMethod: hasSystemAgyAuth
+        ? "oauth"
+        : agyConfig?.cli
+          ? "cli"
+          : agyConfig?.apiKey
+            ? "api_key"
+            : null,
       cli: true,
       cliAvailable: await isAgyAvailable(),
     });
@@ -576,21 +597,132 @@ const app = new Hono<AuthEnv>()
       return c.json({ ok: true });
     },
   )
-  .delete("/ai/providers/:id", requireAdmin, (c) => {
+  .delete("/ai/providers/:id", requireAdmin, async (c) => {
     const id = c.req.param("id");
     removeProviderConfig(id);
+    if (id === ANTIGRAVITY_PROVIDER_ID) {
+      clearSystemAntigravityAuth();
+      await closeAllAntigravityCompletions();
+    }
     return c.json({ ok: true });
   })
-  .delete("/ai", requireAdmin, (c) => {
+  .delete("/ai", requireAdmin, async (c) => {
     removeAiConfig();
+    clearSystemAntigravityAuth();
+    await closeAllAntigravityCompletions();
     return c.json({ ok: true });
   })
   .post(
     "/ai/oauth/start",
     requireAdmin,
-    zValidator("json", z.object({ provider: z.string().min(1) })),
+    zValidator(
+      "json",
+      z.object({
+        provider: z.string().min(1),
+        mind: z.string().min(1).optional(),
+      }),
+    ),
     async (c) => {
-      const { provider } = c.req.valid("json");
+      const { provider, mind } = c.req.valid("json");
+
+      if (provider === ANTIGRAVITY_PROVIDER_ID) {
+        if (mind) {
+          const entry = await findMind(mind);
+          if (!entry) return c.json({ error: `Unknown mind: ${mind}` }, 404);
+          if (entry.template !== "antigravity") {
+            return c.json(
+              {
+                error: `Mind "${mind}" uses the "${entry.template ?? "claude"}" template — Antigravity auth is only for antigravity minds.`,
+              },
+              400,
+            );
+          }
+        }
+
+        cleanupOAuthFlows();
+
+        const flowId = crypto.randomUUID();
+        const abortController = new AbortController();
+        const flow: OAuthFlow = {
+          status: "pending",
+          needsManualCode: true,
+          waitingForCode: true,
+          abortController,
+          createdAt: Date.now(),
+        };
+        oauthFlows.set(flowId, flow);
+
+        let notifyReady: (() => void) | undefined;
+        const readyPromise = new Promise<void>((resolve) => {
+          notifyReady = resolve;
+        });
+
+        let session: Awaited<ReturnType<typeof startAntigravityLogin>>;
+        try {
+          session = await startAntigravityLogin({
+            mind,
+            signal: abortController.signal,
+            onUrl: (url) => {
+              const existing = oauthFlows.get(flowId);
+              if (existing) existing.url = url;
+              notifyReady?.();
+            },
+          });
+        } catch (err) {
+          oauthFlows.delete(flowId);
+          return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+        }
+
+        flow.resolveCode = (code) => session.submitCode(code);
+
+        session.done
+          .then(async () => {
+            const existingProvider = getAiConfig()?.providers[ANTIGRAVITY_PROVIDER_ID];
+            if (!existingProvider?.cli && !existingProvider?.apiKey) {
+              saveProviderConfig(ANTIGRAVITY_PROVIDER_ID, { cli: true });
+            }
+            const existing = oauthFlows.get(flowId);
+            if (existing) existing.status = "complete";
+            notifyReady?.();
+
+            if (mind) {
+              const { baseName } = await resolveMindBaseDir(mind);
+              await closeAntigravityCompletionForMind(baseName);
+              const manager = tryGetMindManager();
+              if (manager?.isRunning(mind)) {
+                slog.info(`restarting ${mind} after antigravity authentication`);
+                await manager.restartMind(mind).catch((err: unknown) => {
+                  slog.warn(`failed to restart ${mind} after antigravity auth`, log.errorData(err));
+                });
+              }
+            } else {
+              await closeAllAntigravityCompletions();
+              await restartMindsForProvider(ANTIGRAVITY_PROVIDER_ID);
+            }
+          })
+          .catch((err: unknown) => {
+            const existing = oauthFlows.get(flowId);
+            if (existing) {
+              existing.status = "error";
+              existing.error = err instanceof Error ? err.message : String(err);
+            }
+            notifyReady?.();
+          });
+
+        await Promise.race([readyPromise, new Promise((resolve) => setTimeout(resolve, 2000))]);
+        const state = oauthFlows.get(flowId)!;
+        if (state.status === "error") {
+          oauthFlows.delete(flowId);
+          return c.json({ error: state.error ?? "Antigravity login failed" }, 400);
+        }
+        return c.json({
+          flowId,
+          url: state.url,
+          instructions: state.instructions,
+          needsManualCode: true,
+        });
+      }
+
       const oauth = providerOAuth(provider);
       if (!oauth) {
         return c.json({ error: `OAuth not supported for provider: ${provider}` }, 400);
@@ -918,13 +1050,15 @@ function cleanupOAuthFlows() {
 // Maps provider IDs to the template types that use them.
 const PROVIDER_TEMPLATES: Record<string, (t: string | undefined) => boolean> = {
   anthropic: (t) => !t || t === "claude",
+  antigravity: (t) => t === "antigravity",
 };
 
 async function restartMindsForProvider(provider: string): Promise<void> {
   const matchTemplate = PROVIDER_TEMPLATES[provider];
   if (!matchTemplate) return; // unknown provider → no minds to restart
 
-  const manager = getMindManager();
+  const manager = tryGetMindManager();
+  if (!manager) return;
   const running = manager.getRunningMinds();
   for (const name of running) {
     try {

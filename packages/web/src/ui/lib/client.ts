@@ -758,18 +758,29 @@ export function saveProviderConfig(providerId: string, apiKey: string): Promise<
   return put(`${V1}/system/ai/providers/${enc(providerId)}`, { apiKey });
 }
 
-export function enableCliProvider(providerId: string): Promise<void> {
-  return put(`${V1}/system/ai/providers/${enc(providerId)}`, { cli: true });
-}
-
 export function removeProviderConfig(providerId: string): Promise<void> {
   return del(`${V1}/system/ai/providers/${enc(providerId)}`);
 }
 
 export function startAiOAuth(
   provider: string,
+  opts?: { mind?: string },
 ): Promise<{ flowId: string; url?: string; instructions?: string; needsManualCode?: boolean }> {
-  return post(`${V1}/system/ai/oauth/start`, { provider });
+  return post(`${V1}/system/ai/oauth/start`, {
+    provider,
+    ...(opts?.mind ? { mind: opts.mind } : {}),
+  });
+}
+
+export type MindAuthStatus = {
+  supported: boolean;
+  authenticated: boolean;
+  source: "mind" | "system" | "api_key" | "none";
+  agyAvailable: boolean;
+};
+
+export function fetchMindAuthStatus(name: string): Promise<MindAuthStatus> {
+  return get(`${V1}/minds/${enc(name)}/auth`);
 }
 
 export function pollAiOAuthStatus(flowId: string): Promise<{

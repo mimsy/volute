@@ -892,7 +892,7 @@ export function createMind(options: {
         const mindName = process.env.VOLUTE_MIND ?? "this mind";
         await daemonNotice({
           kind: "startup",
-          message: `Antigravity is not authenticated for ${mindName}. Run \`volute mind auth ${mindName}\` to sign in with Google AI Ultra, or configure GEMINI_API_KEY.`,
+          message: `Antigravity is not authenticated for ${mindName}. Sign in under Settings → AI (or Mind Settings, \`volute mind auth ${mindName}\`, or GEMINI_API_KEY).`,
         }).catch(() => {});
       }
 

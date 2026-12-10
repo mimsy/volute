@@ -11,12 +11,16 @@ import {
   PROTOCOL_VERSION,
 } from "@agentclientprotocol/sdk/unstable";
 import { BACKGROUND_COMPLETION_TIMEOUT_MS, type CompletionOutcome } from "../ai-service.js";
-import { isAgyAvailable, saveAntigravityModels } from "../antigravity-catalog.js";
+import {
+  isAgyAvailable,
+  resolveMindBaseDir,
+  saveAntigravityModels,
+} from "../antigravity-catalog.js";
 import { isIsolationEnabled, mindFileOwner, wrapForIsolation } from "../mind/isolation.js";
-import { getBaseName, mindDir } from "../mind/registry.js";
 import { isSandboxEnabled } from "../mind/sandbox.js";
 import log from "../util/logger.js";
 import { buildMindBaseEnv } from "../util/mind-env.js";
+import { syncSystemAntigravityAuthToMind } from "./antigravity-auth.js";
 
 const alog = log.child("agy-complete");
 
@@ -79,6 +83,7 @@ function armIdleTimer(key: string, worker: PooledWorker): void {
 
 async function getOrStartWorker(
   baseName: string,
+  baseDir: string,
   geminiDir: string,
   apiKey?: string,
 ): Promise<PooledWorker> {
@@ -109,7 +114,7 @@ async function getOrStartWorker(
     ...(apiKey ? { GEMINI_API_KEY: apiKey } : {}),
   };
   if (isIsolationEnabled()) {
-    env.HOME = resolve(mindDir(baseName), "home");
+    env.HOME = resolve(baseDir, "home");
   }
 
   const child = spawn(cmd, args, {
@@ -193,15 +198,20 @@ export async function completeWithAntigravity(
 ): Promise<CompletionOutcome> {
   if (!(await isAgyAvailable())) return { status: "unconfigured" };
 
-  const baseName = await getBaseName(mind);
-  const geminiDir = resolve(mindDir(baseName), ".mind", "gemini");
+  const { baseName, baseDir } = await resolveMindBaseDir(mind);
+  try {
+    await syncSystemAntigravityAuthToMind(baseDir, baseName);
+  } catch (err) {
+    alog.warn(`failed to sync system Antigravity auth for ${mind}`, log.errorData(err));
+  }
+  const geminiDir = resolve(baseDir, ".mind", "gemini");
   const bareModel = modelId.startsWith("antigravity:")
     ? modelId.slice("antigravity:".length)
     : modelId;
 
   let worker: PooledWorker;
   try {
-    worker = await getOrStartWorker(baseName, geminiDir, apiKey);
+    worker = await getOrStartWorker(baseName, baseDir, geminiDir, apiKey);
   } catch (err) {
     alog.warn(`failed to start agy acp summarizer for ${mind}`, log.errorData(err));
     return { status: "failed" };
@@ -311,6 +321,12 @@ export async function completeWithAntigravity(
     () => {},
   );
   return result;
+}
+
+/** Tear down a single mind's warm summarization worker (e.g. after re-authentication). */
+export async function closeAntigravityCompletionForMind(baseName: string): Promise<void> {
+  const worker = pool.get(baseName);
+  if (worker) await teardownWorker(baseName, worker);
 }
 
 /** Tear down all warm summarization workers on daemon shutdown. */

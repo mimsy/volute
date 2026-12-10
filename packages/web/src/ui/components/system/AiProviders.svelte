@@ -5,7 +5,6 @@ import {
   type AiProvider,
   addCustomModel,
   deleteCustomModel,
-  enableCliProvider,
   fetchAiModels,
   fetchAiProviders,
   pollAiOAuthStatus,
@@ -61,7 +60,6 @@ let modelSearch = $state("");
 let configuredProviders = $derived(providers.filter((p) => p.configured));
 let unconfiguredProviders = $derived(providers.filter((p) => !p.configured));
 let oauthProviders = $derived(unconfiguredProviders.filter((p) => p.oauth));
-let cliProviders = $derived(unconfiguredProviders.filter((p) => p.cli));
 let filteredProviders = $derived(
   providerSearch.trim()
     ? unconfiguredProviders.filter(
@@ -166,22 +164,6 @@ function openAddProvider() {
   showAddProvider = true;
 }
 
-async function handleCliEnable(providerId: string) {
-  error = "";
-  saving = true;
-  try {
-    await enableCliProvider(providerId);
-    resetAddProvider();
-    await load();
-    modelSearchProvider = providerId;
-    modelSearch = "";
-    showModelSearch = true;
-  } catch (err) {
-    error = err instanceof Error ? err.message : "Failed to enable provider";
-  }
-  saving = false;
-}
-
 async function handleApiKeySave() {
   if (!selectedProviderId || !apiKeyInput.trim()) return;
   error = "";
@@ -262,10 +244,12 @@ async function pollOAuth() {
         const addedProvider = oauthProvider;
         resetAddProvider();
         await load();
-        // Open model search for the newly added provider
-        modelSearchProvider = addedProvider;
-        modelSearch = "";
-        showModelSearch = true;
+        // Open model search if this provider has no enabled models yet
+        if (modelsForProvider(addedProvider).length === 0) {
+          modelSearchProvider = addedProvider;
+          modelSearch = "";
+          showModelSearch = true;
+        }
         return;
       } else if (status.status === "error") {
         oauthPolling = false;
@@ -375,6 +359,16 @@ async function removeModel(model: AiModel) {
       <div class="provider-header">
         <span class="provider-name">{provider.id}</span>
         <span class="auth-badge">{authMethodLabel(provider.authMethod)}</span>
+        {#if provider.id === "antigravity"}
+          <button
+            class="action-btn"
+            onclick={() => handleOAuth(provider.id)}
+            disabled={saving}
+            title={provider.cliAvailable === false ? "Install the agy CLI first" : undefined}
+          >
+            {provider.authMethod === "oauth" ? "Re-auth" : "Sign in"}
+          </button>
+        {/if}
         <button class="remove-btn" onclick={() => handleProviderRemove(provider.id)} disabled={saving}>Remove</button>
       </div>
       <div class="provider-models">
@@ -425,20 +419,15 @@ async function removeModel(model: AiModel) {
   <Modal onClose={() => { if (!oauthPolling) resetAddProvider(); }} size="420px" title="Add a provider">
     <div class="modal-body">
       {#if addProviderMode === "oauth"}
-        {#if oauthProviders.length > 0 || cliProviders.length > 0}
+        {#if oauthProviders.length > 0}
           <span class="oauth-heading">Sign in with</span>
           <div class="oauth-buttons modal-oauth-buttons">
             {#each oauthProviders as p (p.id)}
-              <button class="btn-provider" onclick={() => handleOAuth(p.id)} disabled={saving} type="button">
-                {shortProviderLabel(p)}
-              </button>
-            {/each}
-            {#each cliProviders as p (p.id)}
               <button
                 class="btn-provider"
-                onclick={() => handleCliEnable(p.id)}
+                onclick={() => handleOAuth(p.id)}
                 disabled={saving}
-                title={p.cliAvailable === false ? "Install the agy CLI first" : "Authenticate per mind via `volute mind auth <name>`"}
+                title={p.cliAvailable === false ? "Install the agy CLI first" : undefined}
                 type="button"
               >
                 {shortProviderLabel(p)}
@@ -447,7 +436,7 @@ async function removeModel(model: AiModel) {
           </div>
         {/if}
         <button class="link-btn" onclick={() => { addProviderMode = "apikey"; providerSearch = ""; selectedProviderId = ""; }} type="button">
-          {oauthProviders.length > 0 || cliProviders.length > 0 ? "or add an API key" : "Add an API key"}
+          {oauthProviders.length > 0 ? "or add an API key" : "Add an API key"}
         </button>
       {:else}
         <div class="api-key-section">
@@ -494,7 +483,7 @@ async function removeModel(model: AiModel) {
 
 <!-- OAuth flow modal -->
 {#if oauthProvider}
-  <Modal onClose={() => { if (!oauthPolling) resetAddProvider(); }} size="420px" title="Sign in with {providers.find(p => p.id === oauthProvider)?.oauthName ?? oauthProvider}">
+  <Modal onClose={resetAddProvider} size="420px" title="Sign in with {providers.find(p => p.id === oauthProvider)?.oauthName ?? oauthProvider}">
     <div class="modal-body">
       {#if oauthCodeSubmitting}
         <span class="dim">Verifying...</span>
@@ -505,13 +494,13 @@ async function removeModel(model: AiModel) {
                silently. Without this link the admin is left with a paste box and no way
                to reach the page they are meant to paste from. -->
           <a href={oauthUrl} target="_blank" rel="noopener" class="oauth-link">{oauthUrl}</a>
-          <div class="oauth-step"><span class="step-num">2</span> Copy the redirect URL and paste below</div>
+          <div class="oauth-step"><span class="step-num">2</span> Copy the code or redirect URL and paste below</div>
         </div>
         {#if oauthInstructions}
           <p class="oauth-device-code">{oauthInstructions}</p>
         {/if}
         <form class="api-key-form" onsubmit={(e) => { e.preventDefault(); handleOAuthCodeSubmit(); }}>
-          <input type="text" bind:value={oauthCodeInput} oninput={handleOAuthCodeInputChange} placeholder="Paste the redirect URL here" class="text-input" />
+          <input type="text" bind:value={oauthCodeInput} oninput={handleOAuthCodeInputChange} placeholder="Paste the code or redirect URL here" class="text-input" />
           <button type="submit" class="save-btn" disabled={!oauthCodeInput.trim()}>Submit</button>
         </form>
       {:else if oauthUrl && !oauthNeedsCode}
@@ -618,6 +607,20 @@ async function removeModel(model: AiModel) {
     background: var(--bg-3);
     color: var(--text-2);
   }
+
+  .action-btn {
+    font-family: inherit;
+    font-size: 11px;
+    padding: 2px 8px;
+    background: var(--accent-dim);
+    border: 1px solid var(--accent-border);
+    border-radius: var(--radius);
+    color: var(--accent);
+    cursor: pointer;
+  }
+
+  .action-btn:hover { border-color: var(--accent); }
+  .action-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
   .remove-btn {
     font-family: inherit;

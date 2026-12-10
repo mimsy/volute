@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } 
 import { dirname, resolve } from "node:path";
 import { promisify } from "node:util";
 import { getAiConfig, getCustomModels, resolveApiKey } from "../ai-service.js";
+import { resolveMindBaseDir } from "../antigravity-catalog.js";
 import { deliverEvent, MIND_LEVEL_THREAD, recordNotice } from "../chat/system-events.js";
 import { loadMergedEnv } from "../config/env.js";
 import { getSystemName, readGlobalConfig } from "../config/setup.js";
@@ -41,6 +42,7 @@ import { isRunuser, killRemainder, stopGroup } from "../util/process-group.js";
 import { type ProcessIdentity, processIdentity } from "../util/process-identity.js";
 import { RotatingLog } from "../util/rotating-log.js";
 import { ownerMarkReader, sweepMindProcesses } from "../util/uid-sweep.js";
+import { syncSystemAntigravityAuthToMind } from "./antigravity-auth.js";
 import { markCredentialDegraded, noteCredentialHealthy } from "./credential-recovery.js";
 import { injectPiProviderCredentials, writeClaudeCredentials } from "./credential-sync.js";
 import { ManagerNotReadyError } from "./manager-not-ready.js";
@@ -687,15 +689,22 @@ export class MindManager {
       }
     }
 
-    // For antigravity minds, point variants at their parent mind's `.mind/gemini` dir,
-    // pass through sandbox intent for `agy acp --sandbox`, and inject GEMINI_API_KEY as
-    // an optional fallback when configured (primary auth is per-mind `volute mind auth`).
+    // For antigravity minds, sync system Antigravity OAuth credentials into the mind's
+    // `.mind/gemini` dir (preserving newer per-mind auth), point variants at their parent's
+    // dir, pass through sandbox intent for `agy acp --sandbox`, and inject GEMINI_API_KEY
+    // as an optional fallback when configured.
     if (target.template === "antigravity") {
+      const baseDir = baseName !== name ? (await resolveMindBaseDir(baseName)).baseDir : dir;
       if (baseName !== name) {
-        env.VOLUTE_PARENT_MIND_DIR = mindDir(baseName);
+        env.VOLUTE_PARENT_MIND_DIR = baseDir;
       }
       if (!isIsolationEnabled() && isSandboxEnabled()) {
         env.VOLUTE_AGY_SANDBOX = "1";
+      }
+      try {
+        await syncSystemAntigravityAuthToMind(baseDir, baseName);
+      } catch (err) {
+        mlog.warn(`failed to sync system Antigravity auth for ${name}`, log.errorData(err));
       }
       try {
         const apiKey = await resolveApiKey("google");

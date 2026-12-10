@@ -1,6 +1,7 @@
 import {
   constants,
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -9,7 +10,7 @@ import {
 import { access } from "node:fs/promises";
 import { delimiter, resolve } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { getBaseName, mindDir, voluteSystemDir } from "./mind/registry.js";
+import { findMind, mindDir, voluteSystemDir } from "./mind/registry.js";
 
 export const ANTIGRAVITY_PROVIDER_ID = "antigravity";
 
@@ -138,17 +139,60 @@ export function saveAntigravityModels(options: Array<{ value: string; name?: str
   }
 }
 
+/** Directory storing system-wide Antigravity OAuth tokens shared with minds. */
+export function systemAntigravityAuthDir(): string {
+  return resolve(voluteSystemDir(), "antigravity-auth");
+}
+
+/**
+ * Resolve the base mind name and its directory (handling variants and the spirit,
+ * which lives under `voluteSystemDir()/spirit` rather than `mindDir()`).
+ */
+export async function resolveMindBaseDir(
+  mindName: string,
+): Promise<{ baseName: string; baseDir: string }> {
+  const entry = await findMind(mindName);
+  if (entry?.parent) {
+    const parentEntry = await findMind(entry.parent);
+    return { baseName: entry.parent, baseDir: parentEntry?.dir ?? mindDir(entry.parent) };
+  }
+  return { baseName: mindName, baseDir: entry?.dir ?? mindDir(mindName) };
+}
+
+/** Whether `geminiDir` holds an Antigravity OAuth/token regular file (never follows symlinks). */
+export function hasAntigravityOAuthFileInDir(geminiDir: string): boolean {
+  for (const dir of [resolve(geminiDir, "antigravity-cli"), geminiDir]) {
+    try {
+      const dirStat = lstatSync(dir);
+      if (!dirStat.isDirectory()) continue;
+      for (const name of readdirSync(dir)) {
+        if (!/oauth|token/i.test(name)) continue;
+        try {
+          if (lstatSync(resolve(dir, name)).isFile()) return true;
+        } catch {
+          // Ignore races / unreadable entries
+        }
+      }
+    } catch {
+      // Directory absent or unreadable
+    }
+  }
+  return false;
+}
+
+/** Whether system-wide Antigravity OAuth credentials exist. */
+export function hasSystemAntigravityAuth(): boolean {
+  return hasAntigravityOAuthFileInDir(systemAntigravityAuthDir());
+}
+
 /**
  * Whether `mindName` has a per-mind Antigravity OAuth token file under its (or its
- * parent's) `.mind/gemini/antigravity-cli/` directory. Does not read token contents.
+ * parent's) `.mind/gemini/` directory. Does not read token contents.
  */
 export async function hasAntigravityOAuthFile(mindName: string): Promise<boolean> {
   try {
-    const baseName = await getBaseName(mindName);
-    const appDir = resolve(mindDir(baseName), ".mind", "gemini", "antigravity-cli");
-    if (!existsSync(appDir)) return false;
-    const files = readdirSync(appDir);
-    return files.some((f) => /oauth|token/i.test(f));
+    const { baseDir } = await resolveMindBaseDir(mindName);
+    return hasAntigravityOAuthFileInDir(resolve(baseDir, ".mind", "gemini"));
   } catch {
     return false;
   }

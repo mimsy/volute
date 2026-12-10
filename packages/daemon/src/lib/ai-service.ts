@@ -18,6 +18,7 @@ import {
   findAntigravityModel,
   getAntigravityModels,
   hasAntigravityOAuthFile,
+  hasSystemAntigravityAuth,
   isAgyAvailable,
 } from "./antigravity-catalog.js";
 import {
@@ -351,13 +352,14 @@ export async function missingCredentialWarning(
       );
     }
     if (await hasAntigravityOAuthFile(mindName)) return null;
+    if (hasSystemAntigravityAuth()) return null;
     if (await resolveApiKey("google")) return null;
     if (process.env.GEMINI_API_KEY) return null;
     const { loadMergedEnv } = await import("./config/env.js");
     if (loadMergedEnv(mindName).GEMINI_API_KEY) return null;
     return (
       `Antigravity is not authenticated for ${mindName}, so it will start but stay silent ` +
-      `until you sign in with \`volute mind auth ${mindName}\` (or set GEMINI_API_KEY).`
+      `until you sign in under Settings → AI (or Mind Settings, \`volute mind auth ${mindName}\`, or GEMINI_API_KEY).`
     );
   }
   const envVar =

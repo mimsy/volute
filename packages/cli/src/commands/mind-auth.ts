@@ -9,13 +9,13 @@ const cmd = command({
   flags: {},
   async run({ args }) {
     const name = args.name!;
-    const { findMind, getBaseName, mindDir } = await import("@volute/daemon/lib/mind/registry.js");
+    const { findMind } = await import("@volute/daemon/lib/mind/registry.js");
     const { isIsolationEnabled, mindFileOwner, wrapForIsolation } = await import(
       "@volute/daemon/lib/mind/isolation.js"
     );
     const { ensureMindDir } = await import("@volute/daemon/lib/mind/mind-file-write.js");
     const { buildMindBaseEnv } = await import("@volute/daemon/lib/util/mind-env.js");
-    const { isAgyAvailable, ANTIGRAVITY_PROVIDER_ID } = await import(
+    const { isAgyAvailable, resolveMindBaseDir, ANTIGRAVITY_PROVIDER_ID } = await import(
       "@volute/daemon/lib/antigravity-catalog.js"
     );
 
@@ -37,8 +37,7 @@ const cmd = command({
       process.exit(1);
     }
 
-    const baseName = await getBaseName(name);
-    const baseDir = mindDir(baseName);
+    const { baseName, baseDir } = await resolveMindBaseDir(name);
     // Through the mind-file walk, not a bare mkdir: on a system install this runs as root
     // in a tree the mind can plant links in.
     const geminiDir = await ensureMindDir(baseDir, ".mind/gemini", await mindFileOwner(baseName));

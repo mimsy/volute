@@ -18,6 +18,7 @@ import {
   recordNotice,
 } from "../../lib/chat/system-events.js";
 import { getSpiritName } from "../../lib/config/setup.js";
+import { getMindAntigravityAuthStatus } from "../../lib/daemon/antigravity-auth.js";
 import { upgradeBlockedReason } from "../../lib/daemon/auto-upgrade.js";
 import {
   forgetCredentialDegraded,
@@ -1621,6 +1622,22 @@ const app = new Hono<AuthEnv>()
     const window = readWindow(c.req.query("window"));
     if (!window) return c.json({ error: "Invalid window" }, 400);
     return c.json(await usageReport({ window, mind: c.req.param("name") }));
+  })
+  // Per-mind Antigravity authentication status (admin-only).
+  .get("/:name/auth", requireAdmin, async (c) => {
+    const name = c.req.param("name");
+    const entry = await findMind(name);
+    if (!entry) return c.json({ error: "Mind not found" }, 404);
+    if (entry.template !== "antigravity") {
+      return c.json({
+        supported: false,
+        authenticated: true,
+        source: "none" as const,
+        agyAvailable: false,
+      });
+    }
+    const status = await getMindAntigravityAuthStatus(name);
+    return c.json({ supported: true, ...status });
   })
   // Get mind config (registry + volute.json + env)
   .get("/:name/config", requireSelf(), async (c) => {
