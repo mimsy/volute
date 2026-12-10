@@ -721,7 +721,9 @@ describe("renderPreview's two phases: a slow start, and a page that never settle
   let warn: typeof console.warn;
   beforeEach(() => {
     prev = { ...RENDER_TIMEOUTS };
-    Object.assign(RENDER_TIMEOUTS, { startup: 1500, postLoad: 800, slowStart: 400 });
+    // Keep slowStart comfortably above a cold Node stub launch under parallel
+    // test load (~400ms on busy hosts) so the happy-path test doesn't flake.
+    Object.assign(RENDER_TIMEOUTS, { startup: 2500, postLoad: 800, slowStart: 1000 });
     warnings = [];
     warn = console.warn;
     console.warn = (...a: unknown[]) => warnings.push(a.map(String).join(" "));
@@ -753,7 +755,7 @@ describe("renderPreview's two phases: a slow start, and a page that never settle
     // CI's 9 s start, scaled: the start plus the page's own time exceeds the
     // post-load limit, which must only count from the page's arrival.
     process.env.VOLUTE_CHROMIUM = writePhaseStub(mindDir, log(), {
-      startDelayMs: 1000,
+      startDelayMs: 1200,
       afterRequestMs: 300,
     });
     const result = await preview();
