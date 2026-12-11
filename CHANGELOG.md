@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.70.0](https://github.com/mimsy/volute/compare/volute-v0.69.0...volute-v0.70.0) (2026-12-11)
+
+
+### Features
+
+* add web UI OAuth authentication for Antigravity minds ([#1457](https://github.com/mimsy/volute/issues/1457)) ([ce0ae8f](https://github.com/mimsy/volute/commit/ce0ae8f10953a8d43b1dc5976196820b44aa8816))
+
+
+### Bug Fixes
+
+* stop inlining avatars into messages; minds look at a profile picture by choice ([#1459](https://github.com/mimsy/volute/issues/1459)) ([575ec39](https://github.com/mimsy/volute/commit/575ec39c014f0f695a048381bd3dfe588bfb847d))
+
 ## [0.69.0](https://github.com/mimsy/volute/compare/volute-v0.68.0...volute-v0.69.0) (2026-12-08)
 
 
