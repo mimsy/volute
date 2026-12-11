@@ -28,6 +28,10 @@ const cmd = subcommands({
       description: "Manage unrouted (gated) channels",
       run: (args) => import("./chat/channels.js").then((m) => m.run(args)),
     },
+    avatar: {
+      description: "Save someone's profile picture to a file you can open",
+      run: (args) => import("./chat/avatar.js").then((m) => m.run(args)),
+    },
     files: {
       description: "List pending incoming files",
       run: (args) => import("./chat/files.js").then((m) => m.run(args)),

@@ -691,31 +691,28 @@ describe("since-last-here: every turn-starting path carries the note (#939)", ()
     await removeMind(name);
   });
 
-  /** Stub the profile lookup so the first delivery carries one avatar. */
+  /** Stub the profile lookup so the first delivery carries the picture note. */
   function withAvatar(m: DeliveryManager): void {
     (m as any).enrichWithProfiles = async (_mind: string, _session: string, payload: unknown) => ({
       payload,
-      avatars: [
-        { type: "text", text: "[alice's profile picture]" },
-        { type: "image", media_type: "image/png", data: "AAAA" },
-      ],
+      pictureNote: "[Profile pictures: alice]",
     });
   }
 
-  /** Block kinds in order: avatar label, image, since note (which the message rides on). */
+  /** Block kinds in order: picture note, since note (which the message rides on). */
   function shape(content: any[]): string[] {
     return content.map((b) =>
-      b.type === "image"
-        ? "image"
-        : b.text.startsWith("[alice's profile picture]")
-          ? "avatar"
+      b.type !== "text"
+        ? b.type
+        : b.text.startsWith("[Profile pictures: alice]")
+          ? "pictures"
           : b.text.startsWith("[since this thread's last turn")
             ? "since"
             : b.text,
     );
   }
 
-  it("an immediate delivery puts avatars before the note, next to the header", async () => {
+  it("an immediate delivery puts the picture note before the since note, next to the header", async () => {
     const srv = await startMindServer();
     servers.push(srv.server);
     const name = await registerMind(srv.port, IMMEDIATE);
@@ -727,12 +724,12 @@ describe("since-last-here: every turn-starting path carries the note (#939)", ()
     await manager.routeAndDeliver(name, { channel: "@alice", sender: "alice", content: "hi" });
     await waitFor(() => srv.received.length === 1);
     const content = srv.received[0].content;
-    assert.deepEqual(shape(content), ["avatar", "image", "since"]);
-    assert.match(content[2].text, /\n\nhi$/);
+    assert.deepEqual(shape(content), ["pictures", "since"]);
+    assert.match(content[1].text, /\n\nhi$/);
     await removeMind(name);
   });
 
-  it("a batch delivery puts avatars before the note, next to the header", async () => {
+  it("a batch delivery puts the picture note before the since note, next to the header", async () => {
     const srv = await startMindServer();
     servers.push(srv.server);
     const name = await registerMind(srv.port, BATCH);
@@ -744,8 +741,8 @@ describe("since-last-here: every turn-starting path carries the note (#939)", ()
     await manager.routeAndDeliver(name, { channel: "@alice", sender: "alice", content: "hi" });
     await waitFor(() => srv.received.length === 1);
     const [first] = Object.values(srv.received[0].batch.channels)[0] as any[];
-    assert.deepEqual(shape(first.content), ["avatar", "image", "since"]);
-    assert.match(first.content[2].text, /\n\nhi$/);
+    assert.deepEqual(shape(first.content), ["pictures", "since"]);
+    assert.match(first.content[1].text, /\n\nhi$/);
     await removeMind(name);
   });
 

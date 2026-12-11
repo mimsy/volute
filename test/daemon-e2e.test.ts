@@ -527,6 +527,12 @@ describe("daemon e2e", { timeout: 420000 }, () => {
       headers: { "If-None-Match": etag },
     });
     assert.equal(revalidateRes.status, 304);
+
+    // By username — what `volute chat avatar` asks — follows through to the same image.
+    const byName = await daemonRequest(`/api/v1/auth/users/${TEST_MIND}/avatar`);
+    assert.equal(byName.status, 200);
+    assert.equal(byName.headers.get("content-type"), "image/webp");
+    assert.deepEqual(new Uint8Array(await byName.arrayBuffer()), body);
   });
 
   it("GET /:name/delivery/pending previews gated messages and clears once released", async () => {

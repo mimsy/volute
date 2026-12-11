@@ -1,8 +1,8 @@
 import { readdir, readFile, writeFile } from "node:fs/promises";
-import { extname, relative, resolve } from "node:path";
+import { relative, resolve } from "node:path";
 import { mindFileOwner } from "../mind/isolation.js";
 import { readMindFileBytes, writeMindFile } from "../mind/mind-file-write.js";
-import { findMind, getBaseName, mindDir, readAllMinds, voluteHome } from "../mind/registry.js";
+import { getBaseName, mindDir, readAllMinds, voluteHome } from "../mind/registry.js";
 import { readVoluteConfig } from "../mind/volute-config.js";
 import log from "./logger.js";
 import { safeResolveWithinBase } from "./paths.js";
@@ -12,31 +12,7 @@ const alog = log.child("avatar-image");
 /** Max avatar dimension — covers the largest display size (96px) at retina density. */
 export const AVATAR_DIM = 256;
 
-/** Max avatar dimension for images inlined into a mind's context. */
-export const AVATAR_CONTEXT_DIM = 128;
-
-/**
- * Hard ceiling on the base64 size of an avatar image block. A correctly resized
- * 128×128 avatar is a few KB; anything above this means the resize regressed or
- * was skipped, and we refuse to inline it into every participant mind's context.
- */
-export const MAX_AVATAR_BLOCK_BYTES = 64 * 1024;
-
-export type AvatarBlock =
-  | { type: "text"; text: string }
-  | { type: "image"; media_type: string; data: string };
-
-const MIME_BY_EXT: Record<string, string> = {
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".gif": "image/gif",
-  ".webp": "image/webp",
-};
-
-// Fire the "sharp unavailable" warning once per process rather than per avatar —
-// loadSharp() runs once per participant per delivery, so an unusable install
-// (missing package or broken native binary) would otherwise spam every message.
+// Fire the "sharp unavailable" warning once per process rather than per avatar.
 let warnedSharpUnavailable = false;
 
 async function loadSharp(): Promise<any | null> {
@@ -49,7 +25,7 @@ async function loadSharp(): Promise<any | null> {
       const code = (err as NodeJS.ErrnoException).code;
       if (code === "MODULE_NOT_FOUND" || code === "ERR_MODULE_NOT_FOUND") {
         alog.warn(
-          "sharp is not installed — avatars will not be downscaled or inlined into mind context. Install the 'sharp' dependency to restore avatar image support.",
+          "sharp is not installed — avatars will not be downscaled. Install the 'sharp' dependency to restore avatar image support.",
         );
       } else {
         alog.warn("sharp import failed, avatar image support disabled", log.errorData(err));
@@ -154,77 +130,4 @@ export async function migrateAvatarSizes(): Promise<void> {
       alog.warn(`failed to downscale avatar ${resolve(dir, rel)}`, log.errorData(err));
     }
   }
-}
-
-/**
- * Read a mind's avatar (the `profile.avatar` its volute.json names) through the
- * mind-file helpers: the mind owns that tree and the daemon may be root, so a link,
- * hard link or FIFO it planted refuses (throws) rather than redirecting or hanging the
- * read. Null when no avatar is configured, it names a path outside home/, the file is
- * absent, or it could not be rendered anyway (an unsupported format, no sharp).
- */
-export async function readMindAvatar(name: string): Promise<{ path: string; data: Buffer } | null> {
-  // The registry's dir, not mindDir(): the spirit lives outside the minds dir.
-  const dir = (await findMind(name))?.dir ?? mindDir(name);
-  const avatar = readVoluteConfig(dir)?.profile?.avatar;
-  const avatarPath = avatar && safeResolveWithinBase(resolve(dir, "home"), avatar);
-  if (!avatarPath) return null;
-  // Nothing renderAvatarBlock would drop unread is worth reading.
-  if (!MIME_BY_EXT[extname(avatarPath).toLowerCase()] || !(await loadSharp())) return null;
-  const data = await readMindFileBytes(dir, relative(dir, avatarPath), {
-    owner: await mindFileOwner(await getBaseName(name)),
-    maxBytes: MAX_AVATAR_READ_BYTES,
-  });
-  return data && { path: avatarPath, data };
-}
-
-/**
- * Render an avatar image as a `[text, image]` block pair for inlining into a mind's
- * context, resized to AVATAR_CONTEXT_DIM. `filePath` names the format by its extension.
- *
- * Returns null (omitting the avatar entirely) when the format is unsupported,
- * sharp is unavailable, or the resized block would still exceed
- * MAX_AVATAR_BLOCK_BYTES. Inlining an unbounded image into every participant's
- * context is strictly worse than showing no avatar, so we drop the pair rather
- * than fall back to the original bytes.
- */
-export async function renderAvatarBlock(
-  filePath: string,
-  data: Buffer,
-  label: string,
-): Promise<AvatarBlock[] | null> {
-  const ext = extname(filePath).toLowerCase();
-  const mediaType = MIME_BY_EXT[ext];
-  if (!mediaType) return null;
-
-  const sharp = await loadSharp();
-  if (!sharp) return null;
-
-  let imageData: Buffer;
-  try {
-    imageData = await sharp(data, { animated: true })
-      .resize(AVATAR_CONTEXT_DIM, AVATAR_CONTEXT_DIM, { fit: "cover" })
-      .toBuffer();
-  } catch (err) {
-    alog.warn(`avatar resize failed for ${label}, omitting image`, log.errorData(err));
-    return null;
-  }
-
-  const base64 = imageData.toString("base64");
-  if (base64.length > MAX_AVATAR_BLOCK_BYTES) {
-    alog.warn(
-      `avatar for ${label} is ${base64.length} bytes after resize (> ${MAX_AVATAR_BLOCK_BYTES}), omitting image`,
-    );
-    return null;
-  }
-
-  return [
-    // Says what the image is on its own: the Claude CLI follows inlined images with a bare
-    // `[Image: source: <path>]` line, which minds read as an attachment unless this does.
-    {
-      type: "text",
-      text: `[${label}'s profile picture — shown when you first meet them in a thread, not something they sent]`,
-    },
-    { type: "image", media_type: mediaType, data: base64 },
-  ];
 }
