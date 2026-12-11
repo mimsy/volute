@@ -1,7 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
-import { isMind } from "@volute/api/user-type";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { MIND_LEVEL_THREAD, type RecordNoticeInput } from "../chat/system-events.js";
 import { getTypingMap, publishTypingForChannels } from "../chat/typing.js";
@@ -33,9 +30,8 @@ import { onMindEvent } from "../events/mind-activity-tracker.js";
 import { publish as publishMindEvent } from "../events/mind-events.js";
 import { mindFileOwner } from "../mind/isolation.js";
 import { replaceMindFile } from "../mind/mind-file-write.js";
-import { findMind, getBaseName, voluteHome } from "../mind/registry.js";
+import { findMind, getBaseName } from "../mind/registry.js";
 import { channelGates, channels, deliveryQueue, mindHistory } from "../schema.js";
-import { type AvatarBlock, readMindAvatar, renderAvatarBlock } from "../util/avatar-image.js";
 import log from "../util/logger.js";
 import { newEphemeralSession } from "../util/session-name.js";
 import { slugify } from "../util/slugify.js";
@@ -148,10 +144,6 @@ const HELD_RELEASE_LIMIT_PER_CHANNEL = 10;
 // point of gating in the first place. The true total is reported alongside.
 const PEEK_LIMIT = 50;
 
-type AvatarCacheEntry = { blocks: AvatarBlock[]; expiresAt: number };
-const avatarBlocksCache = new Map<string, AvatarCacheEntry>();
-const AVATAR_CACHE_TTL = 5 * 60 * 1000;
-
 // --- Session state tracking ---
 
 /** A delivery the mind has taken but no `done` has covered yet. */
@@ -200,7 +192,7 @@ type SessionState = {
   /**
    * Channel key → the `updated_at` of the settings last announced to this session. Separate
    * from seenChannelProfiles so a settings change re-announces the channel's card without
-   * re-sending every participant profile and avatar, and so a failed read doesn't count as
+   * re-sending every participant profile, and so a failed read doesn't count as
    * "already introduced".
    */
   announcedChannelInfo: Map<string, string>;
@@ -299,16 +291,21 @@ export function withHeldPreface(payload: DeliveryPayload): WirePayload {
  * isn't met as new and answered twice (#1172). Informational only: nothing is held back.
  */
 /**
- * Open the content with participants' avatars. Applied after every preface and the since
- * note, so the avatars sit directly under the mind-side header (which the router puts on the
- * first text block, beside the Participants list they illustrate) rather than after a wall
- * of other-thread activity that makes them read as something the sender attached.
+ * Open the content with the note saying which participants have a profile picture and how
+ * to look at one. Applied after every preface and the since note, so it sits directly under
+ * the mind-side header (which the router puts on the first text block), beside the
+ * Participants list it belongs to.
+ *
+ * The pictures themselves are never inlined: an image inside a message reads as something
+ * the sender attached — the Claude CLI even follows it with the path of a saved copy — and
+ * no label talked minds out of opening them and answering about them. Looking is the mind's
+ * choice (`volute chat avatar`).
  */
-export function withAvatars<T extends { content?: unknown }>(
+export function withPictureNote<T extends { content?: unknown }>(
   payload: T,
-  avatars: AvatarBlock[],
+  note: string | null,
 ): T {
-  if (avatars.length === 0) return payload;
+  if (!note) return payload;
   const content = payload.content;
   const existing = Array.isArray(content)
     ? content
@@ -317,7 +314,19 @@ export function withAvatars<T extends { content?: unknown }>(
       : content == null
         ? []
         : [content];
-  return { ...payload, content: [...avatars, ...existing] };
+  return { ...payload, content: [{ type: "text" as const, text: note }, ...existing] };
+}
+
+/** Who among `participants` has a picture `volute chat avatar` can show, other than `self`. */
+export function profilePictureNote(
+  participants: { username: string; userType: string; avatar?: string | null }[],
+  self: string,
+): string | null {
+  const names = participants
+    .filter((p) => p.avatar && p.userType !== "puppet" && p.username !== self)
+    .map((p) => p.username);
+  if (names.length === 0) return null;
+  return `[Profile pictures: ${names.join(", ")} — to see one: volute chat avatar <name>]`;
 }
 
 function withPeekedPreface(wire: WirePayload): WirePayload {
@@ -2882,7 +2891,7 @@ export class DeliveryManager {
         // Enrich with participant profiles on first encounter per channel
         const [peeked] = await this.withRowPeeks([{ payload, queueId }]);
         const enriched = await this.enrichWithProfiles(baseName, session, peeked.payload);
-        const enrichedPayload = withAvatars(
+        const enrichedPayload = withPictureNote(
           withSinceNote(
             withHeldPreface(enriched.payload),
             // A turn this message starts opens with what the mind's other threads did in
@@ -2897,7 +2906,7 @@ export class DeliveryManager {
                 })
               : null,
           ),
-          enriched.avatars,
+          enriched.pictureNote,
         );
 
         const body = JSON.stringify({
@@ -3094,12 +3103,12 @@ export class DeliveryManager {
         isFirstForChannel.push(!firstPerChannel.has(ch));
         firstPerChannel.add(ch);
       }
-      const avatarsByMessage: AvatarBlock[][] = messages.map(() => []);
+      const pictureNotes: (string | null)[] = messages.map(() => null);
       const enrichedMessages = await Promise.all(
         (await this.withRowPeeks(messages)).map(async (msg, i) => {
           if (!isFirstForChannel[i]) return msg;
           const enriched = await this.enrichWithProfiles(baseName, session, msg.payload);
-          avatarsByMessage[i] = enriched.avatars;
+          pictureNotes[i] = enriched.pictureNote;
           return { ...msg, payload: enriched.payload };
         }),
       ).then((msgs) => msgs.map((m) => ({ ...m, payload: withHeldPreface(m.payload) })));
@@ -3122,7 +3131,7 @@ export class DeliveryManager {
       for (let i = 0; i < enrichedMessages.length; i++) {
         enrichedMessages[i] = {
           ...enrichedMessages[i],
-          payload: withAvatars(enrichedMessages[i].payload, avatarsByMessage[i]),
+          payload: withPictureNote(enrichedMessages[i].payload, pictureNotes[i]),
         };
       }
 
@@ -3513,8 +3522,8 @@ export class DeliveryManager {
     mindName: string,
     session: string,
     payload: DeliveryPayload,
-  ): Promise<{ payload: DeliveryPayload; avatars: AvatarBlock[] }> {
-    const none = { payload, avatars: [] };
+  ): Promise<{ payload: DeliveryPayload; pictureNote: string | null }> {
+    const none = { payload, pictureNote: null };
     if (!payload.conversationId || !payload.channel) return none;
     const mindSessions = this.sessionStates.get(mindName);
     const state = mindSessions?.get(session);
@@ -3537,7 +3546,7 @@ export class DeliveryManager {
 
     try {
       const enriched: DeliveryPayload = { ...payload };
-      let avatars: AvatarBlock[] = [];
+      let pictureNote: string | null = null;
 
       if (freshChannelInfo) {
         enriched.channelInfo = freshChannelInfo.info;
@@ -3553,12 +3562,12 @@ export class DeliveryManager {
           description: p.description,
         })) satisfies ParticipantProfile[];
 
-        // Avatar images go back separately: the caller prepends them last (withAvatars)
-        avatars = await this.loadAvatarBlocks(participants);
+        // Goes back separately: the caller prepends it last (withPictureNote)
+        pictureNote = profilePictureNote(participants, mindName);
         state.seenChannelProfiles.add(channelKey);
       }
 
-      return { payload: enriched, avatars };
+      return { payload: enriched, pictureNote };
     } catch (err) {
       dlog.warn(`failed to fetch participant profiles for ${mindName}`, log.errorData(err));
       return none;
@@ -3594,52 +3603,6 @@ export class DeliveryManager {
       dlog.warn("failed to load channel context, sending without it", log.errorData(err));
       return null;
     }
-  }
-
-  private async loadAvatarBlocks(
-    participants: { username: string; userType: string; avatar?: string | null }[],
-  ): Promise<AvatarBlock[]> {
-    const cacheKey = participants
-      .map((p) => `${p.username}:${p.avatar ?? ""}`)
-      .sort()
-      .join(",");
-    const cached = avatarBlocksCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) return cached.blocks;
-
-    const blocks: AvatarBlock[] = [];
-
-    for (const p of participants) {
-      if (!p.avatar) continue;
-
-      try {
-        let avatar: { path: string; data: Buffer } | null;
-        if (isMind(p)) {
-          avatar = await readMindAvatar(p.username);
-          if (!avatar) continue;
-        } else {
-          const path = resolve(voluteHome(), "avatars", p.avatar);
-          avatar = { path, data: await readFile(path) };
-        }
-
-        const rendered = await renderAvatarBlock(avatar.path, avatar.data, p.username);
-        if (rendered) blocks.push(...rendered);
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException).code;
-        if (code !== "ENOENT") {
-          dlog.warn(`failed to load avatar for ${p.username}`, log.errorData(err));
-        }
-      }
-    }
-
-    // Evict expired entries on insert. The map holds base64 image blocks keyed by
-    // participant-set permutation; without this sweep every distinct membership
-    // combination leaves a permanent entry. TTL-on-read alone never frees them.
-    const now = Date.now();
-    for (const [key, entry] of avatarBlocksCache) {
-      if (entry.expiresAt <= now) avatarBlocksCache.delete(key);
-    }
-    avatarBlocksCache.set(cacheKey, { blocks, expiresAt: now + AVATAR_CACHE_TTL });
-    return blocks;
   }
 
   /** Returns whether this delivery is the one that started the turn — see acquireTurnSlot. */

@@ -522,6 +522,23 @@ const app = new Hono()
       avatar: user.avatar,
     });
   })
+  // Where a user's profile picture is served from, by username — so a caller holding only
+  // a name (`volute chat avatar`) needn't know that a local mind's lives in its own
+  // directory and everyone else's in the shared avatars dir. Public, like both targets.
+  .get("/users/:username/avatar", async (c) => {
+    const username = c.req.param("username");
+    const user = await getUserByUsername(username);
+    // A puppet's avatar is a URL on its own platform, not a file served here.
+    if (!user?.avatar || user.user_type === "puppet") {
+      return c.json({ error: "No profile picture" }, 404);
+    }
+    const local = user.user_type !== "human" && (await findMind(username));
+    return c.redirect(
+      local
+        ? `/api/v1/minds/${encodeURIComponent(username)}/avatar`
+        : `/api/v1/auth/avatars/${encodeURIComponent(user.avatar)}`,
+    );
+  })
   // Serve avatar images (public, unauthenticated)
   .get("/avatars/:filename", async (c) => {
     const filename = c.req.param("filename");

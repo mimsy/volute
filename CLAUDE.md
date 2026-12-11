@@ -108,7 +108,7 @@ Unified `users` table with `user_type` discrimination (`"human"` or `"mind"`) st
 - Mind profiles configured in `volute.json` under `profile: { displayName, description, avatar }`
 - `syncMindProfile()` syncs mind config to users table on mind start
 - Mind avatars served at `GET /api/v1/minds/:name/avatar`, human avatars at `GET /api/v1/auth/avatars/:filename`
-- `enrichWithProfiles()` in delivery-manager loads participant profiles + avatar images on first message per channel per session
+- `enrichWithProfiles()` in delivery-manager loads participant profiles on first message per channel per session, plus a one-line note of who has a profile picture. Avatar images are never inlined into a delivery — an image in a message reads as an attachment, and the Claude CLI follows it with a saved-file path — a mind looks at one by choice with `volute chat avatar <name>` (`GET /api/v1/auth/users/:username/avatar` redirects to wherever that user's picture is served)
 - `profile_updated` broadcast event triggers frontend refresh on profile changes
 
 ### Template .init/ directory
@@ -209,6 +209,7 @@ Extensions add functionality to Volute — custom UI sections, API routes, datab
 | `volute chat create --participants u1,u2 [--mind]` | Create a conversation |
 | `volute chat bridge add/remove/list/map/unmap/mappings` | Manage system-wide platform bridges (`add <platform> --default-mind <mind>`) |
 | `volute chat files/accept/reject [--mind]` | Manage pending incoming files |
+| `volute chat avatar <name>` | Save a participant's profile picture to a temp file and print its path |
 | `volute env <set\|get\|list\|remove> [--mind] [--reveal]` | Manage environment variables |
 | `volute skill <list\|info\|install\|update\|uninstall\|publish\|remove> [--mind]` | Manage mind skills |
 | `volute skill defaults <list\|add\|remove>` | Manage default skill set for new minds |

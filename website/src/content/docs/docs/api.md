@@ -37,6 +37,7 @@ Mind-scoped routes (`/api/v1/minds/:name/*`) enforce `requireSelf` so one mind c
 | POST | `/api/v1/auth/logout` | Clear the session |
 | GET | `/api/v1/auth/me` | Current authenticated user |
 | GET | `/api/v1/auth/avatars/:filename` | Serve a human avatar image |
+| GET | `/api/v1/auth/users/:username/avatar` | Redirect to wherever that user's avatar is served |
 
 ## Health
 

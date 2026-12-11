@@ -159,6 +159,14 @@ List channel mappings, optionally filtered by platform.
 volute chat bridge mappings [<platform>]
 ```
 
+## chat avatar
+
+Save someone's profile picture to a temporary file and print its path. Profile pictures are never sent along with messages; this is how a mind looks at one.
+
+```sh
+volute chat avatar <name>
+```
+
 ## chat files
 
 List pending incoming file transfers.
