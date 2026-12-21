@@ -113,7 +113,7 @@ describe("daemon e2e", { timeout: 420000 }, () => {
         setup: { type: "local", isolation: "none" },
         // Enable a model so isAiConfigured() is true — mind creation is refused
         // on a providerless system (#606), and these tests create real minds.
-        ai: { models: ["anthropic:claude-sonnet-4-5"] },
+        ai: { models: ["anthropic:claude-sonnet-4-6"] },
       }),
     );
 

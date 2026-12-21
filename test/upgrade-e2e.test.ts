@@ -333,7 +333,7 @@ describe("cross-version upgrade e2e", { timeout: 600000 }, () => {
       resolve(HOME_DIR, "system", "config.json"),
       JSON.stringify({
         setup: { type: "local", isolation: "none" },
-        ai: { models: ["anthropic:claude-sonnet-4-5"] },
+        ai: { models: ["anthropic:claude-sonnet-4-6"] },
       }),
     );
 

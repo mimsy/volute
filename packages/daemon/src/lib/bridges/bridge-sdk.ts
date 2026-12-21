@@ -4,8 +4,7 @@
  */
 
 export type ContentPart =
-  | { type: "text"; text: string }
-  | { type: "image"; media_type: string; data: string };
+  { type: "text"; text: string } | { type: "image"; media_type: string; data: string };
 
 export interface BridgeEnv {
   daemonUrl: string;

@@ -14,9 +14,7 @@ export function peekKey(
 }
 
 export type ActivityPeekBody =
-  | { kind: "iframe"; url: string }
-  | { kind: "markdown"; source: string }
-  | { kind: "none" };
+  { kind: "iframe"; url: string } | { kind: "markdown"; source: string } | { kind: "none" };
 
 /**
  * Decide what an activity peek popover should render. Pure — the caller only

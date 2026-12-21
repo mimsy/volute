@@ -250,8 +250,9 @@ describe("pi session init failure", () => {
   it("fails the waiting turn to the daemon and gives the next message a fresh session", async () => {
     const layout = makeMindDir();
     const mind = await newMind(layout);
-    // A file where the sessions directory should be: the SessionManager can't create
-    // the thread's dir under it (ENOTDIR), so init fails whatever is tried.
+    // A file where the sessions directory should be: the thread's dir can't be created
+    // under it (ENOTDIR). Since pi 1.10 the dir is created on the first session write
+    // rather than at open, so this fails the turn instead of init.
     mkdirSync(join(layout.dir, ".mind"), { recursive: true });
     writeFileSync(layout.sessionsDir, "not a directory");
 
@@ -261,7 +262,6 @@ describe("pi session init failure", () => {
     const errIdx = captured.findIndex((e) => e.type === "error");
     const doneIdx = captured.findIndex((e) => e.type === "done");
     assert.ok(errIdx < doneIdx, "error before done, so the daemon flags the turn errored");
-    assert.deepEqual((await mind.getContextInfo()).sessions, [], "the dead session is evicted");
 
     // The obstacle goes away: the thread is not deaf for the life of the process.
     rmSync(layout.sessionsDir);
