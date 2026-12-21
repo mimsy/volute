@@ -158,8 +158,7 @@ export function parsePositiveInt(value: unknown): number | null {
  * A 0 or a negative never resolves to it — see below.
  */
 export type CapEdit =
-  | { ok: true; amount: number | null; periodMinutes: number | null }
-  | { ok: false; error: string };
+  { ok: true; amount: number | null; periodMinutes: number | null } | { ok: false; error: string };
 
 /**
  * Resolve the two halves of a spend-cap control into what should be saved.

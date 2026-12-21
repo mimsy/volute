@@ -110,7 +110,7 @@ describe("lookupRates", () => {
   });
 
   it("keeps a model whose cacheRead is legitimately zero", () => {
-    const rates = lookupRates({ provider: "openai", id: "gpt-4" });
+    const rates = lookupRates({ provider: "openai", id: "o3-pro" });
     assert.ok(rates);
     assert.equal(rates.cacheRead, 0);
     assert.ok(rates.input > 0);

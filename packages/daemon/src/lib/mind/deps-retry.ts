@@ -116,12 +116,7 @@ const defaultDeps: DepsRetryDeps = {
  * install was attempted), `failed` with the install's error.
  */
 export type DepsRetryOutcome =
-  | "none"
-  | "satisfied"
-  | "installed"
-  | "held"
-  | "unreachable"
-  | { failed: unknown };
+  "none" | "satisfied" | "installed" | "held" | "unreachable" | { failed: unknown };
 
 /**
  * Finish a dependency install an upgrade could not, for a mind with the pending record.

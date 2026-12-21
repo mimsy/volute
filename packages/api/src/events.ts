@@ -30,10 +30,7 @@ export type ActivityEvent = {
 
 /** Unified SSE event envelope sent over /api/v1/events */
 export type SSEEvent =
-  | SSESnapshotEvent
-  | SSEActivityEvent
-  | SSEConversationEvent
-  | SSEConversationAddedEvent;
+  SSESnapshotEvent | SSEActivityEvent | SSEConversationEvent | SSEConversationAddedEvent;
 
 export type SSESnapshotEvent = {
   event: "snapshot";

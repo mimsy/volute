@@ -218,8 +218,7 @@ export type Site = { name: string; label: string; pages: SitePage[] };
 // kept (b): the mind server's stream envelope (server-sent while a turn runs), not
 // a daemon /api/v1 JSON response.
 export type VoluteEvent =
-  | { type: "meta"; conversationId: string; senderName?: string }
-  | { type: "done" };
+  { type: "meta"; conversationId: string; senderName?: string } | { type: "done" };
 
 // kept (b): request/transport helper shape, not tied to one /api/v1 response.
 export type FileContent = {

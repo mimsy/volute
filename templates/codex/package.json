@@ -10,12 +10,12 @@
   },
   "dependencies": {
     "@anthropic-ai/tokenizer": "^0.0.4",
-    "@openai/codex-sdk": "^0.170.0",
-    "tsx": "^4.23.15"
+    "@openai/codex-sdk": "^0.179.0",
+    "tsx": "^4.23.16"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.10",
-    "@types/node": "^26.6.6",
+    "@biomejs/biome": "2.6.11",
+    "@types/node": "^26.6.12",
     "typescript": "^6.0.3"
   }
 }

@@ -9,13 +9,13 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@agentclientprotocol/sdk": "^2.12.1",
+    "@agentclientprotocol/sdk": "^2.15.0",
     "@anthropic-ai/tokenizer": "^0.0.4",
-    "tsx": "^4.23.15"
+    "tsx": "^4.23.16"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.5.15",
-    "@types/node": "^26.6.3",
+    "@biomejs/biome": "2.6.11",
+    "@types/node": "^26.6.12",
     "typescript": "^6.0.3"
   }
 }

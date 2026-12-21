@@ -201,9 +201,7 @@ export function isAiConfigured(): boolean {
  * — see the provisional week/month retries in summarizer.ts.
  */
 export type CompletionOutcome =
-  | { status: "ok"; text: string }
-  | { status: "unconfigured" }
-  | { status: "failed" };
+  { status: "ok"; text: string } | { status: "unconfigured" } | { status: "failed" };
 
 /**
  * Why this daemon may not call `modelId` for background work, or null when it may — the checks

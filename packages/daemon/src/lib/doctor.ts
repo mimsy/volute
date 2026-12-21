@@ -128,8 +128,7 @@ export function redactLogText(text: string): string {
 // --- Database inspection (read-only, no migration) ---
 
 export type MigrationInfo =
-  | { ok: true; applied: number; latestMillis: number | null }
-  | { ok: false; error: string };
+  { ok: true; applied: number; latestMillis: number | null } | { ok: false; error: string };
 
 export type BasicMind = { name: string; running: boolean; parent: string | null };
 

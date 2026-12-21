@@ -1,6 +1,5 @@
 export type VoluteContentPart =
-  | { type: "text"; text: string }
-  | { type: "image"; media_type: string; data: string };
+  { type: "text"; text: string } | { type: "image"; media_type: string; data: string };
 
 export type ParticipantProfile = {
   username: string;
