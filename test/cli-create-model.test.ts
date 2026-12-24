@@ -59,6 +59,9 @@ async function startStub(captured: Captured[]): Promise<Server> {
   return server;
 }
 
+/** How long a command may run before the race calls it hung. Generous on purpose. */
+const HANG_MS = 30_000;
+
 interface CliResult {
   logs: string[];
   errors: string[];
@@ -243,10 +246,12 @@ describe("mind create --model (#1034)", { concurrency: 1 }, () => {
    * run by cron, by provisioning scripts, by `docker exec -it` (a pty, so isTTY is
    * true), and by the spirit. promptLine resolves only on a newline byte and has no
    * end-of-stream handler, so a question asked here is a hang. Raced against a timer
-   * so a regression fails rather than stalling the suite.
+   * so a regression fails rather than stalling the suite. The timer is HANG_MS, not a
+   * tight budget: a prompt never resolves, so any finite wait catches it, while a 3s
+   * one failed on loaded CI runners where the create alone took longer.
    */
   it("never prompts, even at a terminal with nothing configured", async () => {
-    const r = await runCli(createRun, ["pinned", "--template", "pi"], undefined, true, 3000);
+    const r = await runCli(createRun, ["pinned", "--template", "pi"], undefined, true, HANG_MS);
     assert.ok(!r.hung, "mind create must not block on a prompt");
     assert.equal(r.exitCode, undefined, `unexpected exit: ${r.errors.join("\n")}`);
     assert.equal(sentModel(captured), undefined, "nothing configured means nothing to send");
@@ -323,7 +328,13 @@ describe("seed create keeps its picker", { concurrency: 1 }, () => {
   });
 
   it("does not ask when nobody is at a terminal", async () => {
-    const r = await runCli(seedCreateRun, ["pinned", "--template", "pi"], undefined, false, 3000);
+    const r = await runCli(
+      seedCreateRun,
+      ["pinned", "--template", "pi"],
+      undefined,
+      false,
+      HANG_MS,
+    );
     assert.ok(!r.hung, "a closed stdin must not be asked a question");
     assert.equal(sentModel(captured), undefined);
   });
