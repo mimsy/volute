@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.70.1](https://github.com/mimsy/volute/compare/volute-v0.70.0...volute-v0.70.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* **deps:** update dependencies within current majors ([#1464](https://github.com/mimsy/volute/issues/1464)) ([ce2b07f](https://github.com/mimsy/volute/commit/ce2b07ff833424a1c63ad367ad9e7204cfcad1ce))
+* **templates:** pin the antigravity template's ACP SDK to 2.15.x ([#1472](https://github.com/mimsy/volute/issues/1472)) ([418487a](https://github.com/mimsy/volute/commit/418487a194a75d7c010b258122533ac184506638))
+
 ## [0.70.0](https://github.com/mimsy/volute/compare/volute-v0.69.0...volute-v0.70.0) (2026-12-11)
 
 
