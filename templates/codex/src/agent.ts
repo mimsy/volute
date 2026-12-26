@@ -426,7 +426,6 @@ export function createMind(options: {
           : 999999999,
         // Enable reasoning summaries so they appear as events
         model_reasoning_summary: "auto",
-        model_supports_reasoning_summaries: true,
         ...shellConfig(sessionName),
         ...(subagentServer && {
           mcp_servers: {

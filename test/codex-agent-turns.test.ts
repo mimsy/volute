@@ -1446,6 +1446,8 @@ describe("codex subagents are real, and their usage counts (#1200)", () => {
 
     await send("no-sub");
     assert.equal(parentConfig("no-sub").mcp_servers, undefined);
+    // Codex 0.179 dropped this field and fails every turn on a --config key it doesn't know.
+    assert.ok(!("model_supports_reasoning_summaries" in parentConfig("no-sub")));
   });
 
   it("runs the subagent as a SOUL-only codex thread and reports its usage on the calling thread", async () => {
