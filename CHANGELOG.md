@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.70.3](https://github.com/mimsy/volute/compare/volute-v0.70.2...volute-v0.70.3) (2026-12-26)
+
+
+### Bug Fixes
+
+* notice when a provider ends a codex sign-in early, and always offer re-auth ([#1475](https://github.com/mimsy/volute/issues/1475)) ([b35fe5a](https://github.com/mimsy/volute/commit/b35fe5a0e294f50c963324ebc0f756ab66e9e394))
+
 ## [0.70.2](https://github.com/mimsy/volute/compare/volute-v0.70.1...volute-v0.70.2) (2026-12-26)
 
 
