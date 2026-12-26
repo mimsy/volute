@@ -359,7 +359,10 @@ async function removeModel(model: AiModel) {
       <div class="provider-header">
         <span class="provider-name">{provider.id}</span>
         <span class="auth-badge">{authMethodLabel(provider.authMethod)}</span>
-        {#if provider.id === "antigravity"}
+        {#if provider.oauthHealthy === false}
+          <span class="auth-expired" title={provider.oauthError}>Sign-in not working</span>
+        {/if}
+        {#if provider.id === "antigravity" || provider.authMethod === "oauth"}
           <button
             class="action-btn"
             onclick={() => handleOAuth(provider.id)}
@@ -606,6 +609,11 @@ async function removeModel(model: AiModel) {
     border-radius: 3px;
     background: var(--bg-3);
     color: var(--text-2);
+  }
+
+  .auth-expired {
+    font-size: 11px;
+    color: var(--red);
   }
 
   .action-btn {

@@ -44,7 +44,11 @@ import { RotatingLog } from "../util/rotating-log.js";
 import { ownerMarkReader, sweepMindProcesses } from "../util/uid-sweep.js";
 import { syncSystemAntigravityAuthToMind } from "./antigravity-auth.js";
 import { markCredentialDegraded, noteCredentialHealthy } from "./credential-recovery.js";
-import { injectPiProviderCredentials, writeClaudeCredentials } from "./credential-sync.js";
+import {
+  injectPiProviderCredentials,
+  writeClaudeCredentials,
+  writeCodexCredentials,
+} from "./credential-sync.js";
 import { ManagerNotReadyError } from "./manager-not-ready.js";
 import { generateMindToken, revokeMindToken } from "./mind-tokens.js";
 import {
@@ -610,7 +614,7 @@ export class MindManager {
     }
 
     // For codex minds, inject OpenAI credentials.
-    // OAuth: write codex CLI auth.json so it can do its own token exchange.
+    // OAuth: write codex CLI auth.json, which the daemon keeps fresh (credential-sync).
     // API key: set OPENAI_API_KEY env var.
     if (target.template === "codex") {
       try {
@@ -620,19 +624,10 @@ export class MindManager {
           // Write credentials in the format the codex CLI expects (auth.json).
           // The codex CLI reads from CODEX_HOME/auth.json. We point CODEX_HOME to
           // a per-mind .codex dir so credentials don't collide with the host user's.
-          const codexDir = resolve(dir, ".mind", "codex");
-          env.CODEX_HOME = codexDir;
-          const { access, refresh } = codexConfig.oauth;
-          await writeMindFile(
-            dir,
-            ".mind/codex/auth.json",
-            JSON.stringify({
-              auth_mode: "chatgpt",
-              tokens: { access_token: access, refresh_token: refresh, id_token: access },
-              last_refresh: new Date().toISOString(),
-            }),
-            { owner, mode: 0o600 },
-          );
+          env.CODEX_HOME = resolve(dir, ".mind", "codex");
+          // Refreshes and persists the token first if it is spent, as for claude minds.
+          const key = await resolveApiKey("openai-codex");
+          const oauth = getAiConfig()?.providers["openai-codex"]?.oauth;
           // Ensure codex uses file-based credential storage
           await writeMindFile(
             dir,
@@ -643,13 +638,17 @@ export class MindManager {
               create: "if-absent",
             },
           );
-          if (isIsolationEnabled()) {
-            await chownMindDir(codexDir, baseName);
+          if (key && oauth) {
+            await writeCodexCredentials(dir, baseName, oauth);
+            await noteCredentialHealthy(name);
+          } else {
+            await markCredentialDegraded(name, "openai-codex");
           }
         } else {
           const apiKey = await resolveApiKey("openai-codex");
           if (apiKey) {
             env.OPENAI_API_KEY = apiKey;
+            await noteCredentialHealthy(name);
           } else if (process.env.OPENAI_API_KEY) {
             env.OPENAI_API_KEY = process.env.OPENAI_API_KEY;
           }

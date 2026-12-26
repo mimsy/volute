@@ -12,7 +12,7 @@ export function classify(raw: string): Classified {
   const s = (raw ?? "").toLowerCase();
 
   if (
-    /\b(401|403)\b|authentication_error|invalid authentication|invalid x-api-key|invalid api key|missing api key|no api key|x-api-key header|could not resolve authentication|unauthorized|permission_error|please run \/login/.test(
+    /\b(401|403)\b|authentication_error|invalid authentication|invalid x-api-key|invalid api key|missing api key|no api key|x-api-key header|could not resolve authentication|unauthorized|permission_error|access token could not be refreshed|auth refresh request failed|please run \/login/.test(
       s,
     )
   ) {

@@ -9,6 +9,8 @@ describe("error classify", () => {
       "Invalid authentication credentials",
       "invalid x-api-key",
       "403 permission_error",
+      "Your access token could not be refreshed. Please log out and sign in again.",
+      "auth refresh request failed: code=-32000 message=chatgpt auth token refresh is not supported",
     ];
     for (const c of cases) {
       assert.equal(classify(c).reason, "auth_error", c);

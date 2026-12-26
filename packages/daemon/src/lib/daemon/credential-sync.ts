@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import {
   getAiConfig,
   OAuthRefreshError,
+  reportRejectedAccess,
   resolveApiKey,
   resolveOAuthCredentials,
   resolveProviderKey,
@@ -9,6 +10,7 @@ import {
 import { chownMindDir, isIsolationEnabled, mindFileOwner } from "../mind/isolation.js";
 import { readMindFile, writeMindFile } from "../mind/mind-file-write.js";
 import { findMind, mindDir } from "../mind/registry.js";
+import { accountIdFromToken } from "../services/imagegen-codex.js";
 import log from "../util/logger.js";
 import { markCredentialDegraded, noteCredentialHealthy } from "./credential-recovery.js";
 
@@ -84,6 +86,43 @@ export async function writeClaudeCredentials(
     await chownMindDir(claudeDir, baseName);
   }
   return claudeDir;
+}
+
+/**
+ * Write the codex CLI's auth.json for a mind. Each turn is a new `codex exec`, which
+ * reads this file as it starts, so rewriting it reaches a running mind on its next
+ * turn. Returns the CODEX_HOME.
+ *
+ * `chatgptAuthTokens` is codex's mode for tokens somebody else refreshes: it uses the
+ * access token as given and reports a refusal as the 401 it is. In its own `chatgpt`
+ * mode it would spend the rotating refresh token the daemon also holds, so the mind is
+ * never handed that token.
+ */
+export async function writeCodexCredentials(
+  dir: string,
+  baseName: string,
+  oauth: { access: string },
+): Promise<string> {
+  await writeMindFile(
+    dir,
+    ".mind/codex/auth.json",
+    JSON.stringify({
+      auth_mode: "chatgptAuthTokens",
+      tokens: {
+        access_token: oauth.access,
+        refresh_token: "",
+        id_token: oauth.access,
+        account_id: accountIdFromToken(oauth.access),
+      },
+      last_refresh: new Date().toISOString(),
+    }),
+    { owner: await mindFileOwner(baseName), mode: 0o600 },
+  );
+  const codexDir = resolve(dir, ".mind", "codex");
+  if (isIsolationEnabled()) {
+    await chownMindDir(codexDir, baseName);
+  }
+  return codexDir;
 }
 
 /**
@@ -217,6 +256,17 @@ export async function injectPiProviderCredentials(opts: {
   }
 }
 
+/**
+ * A mind's turn failed on its model credentials. For a codex mind on the host's
+ * sign-in that means the provider refused the token the daemon gave it, which the
+ * daemon has no other way to learn. A 403 is a permission a new token won't bring.
+ */
+export async function noteTurnAuthFailure(mind: string, error: string): Promise<void> {
+  if (/\b403\b/.test(error)) return;
+  if ((await findMind(mind))?.template !== "codex") return;
+  await reportRejectedAccess("openai-codex");
+}
+
 type MindLookup = {
   name: string;
   template?: string;
@@ -249,15 +299,16 @@ async function piUsesProvider(dir: string, baseName: string, provider: string): 
 
 /**
  * Push a freshly-rotated provider token into every running mind that uses it.
- * Only `anthropic` (OAuth, claude + pi minds) is handled today. This is the
- * fan-out that makes the daemon the single refresh authority: when the daemon
- * rotates the token, running minds adopt it via file reload rather than each
- * refreshing the rotating grant independently (which invalidated each other).
+ * Handles `anthropic` (claude + pi minds), `openai-codex` (codex + pi minds) and
+ * `xai` (pi minds). This is the fan-out that makes the daemon the single refresh
+ * authority: when the daemon rotates the token, running minds adopt it via file
+ * reload rather than each refreshing the rotating grant independently (which
+ * invalidated each other).
  */
 export async function syncProviderToMinds(provider: string, deps: SyncDeps = {}): Promise<void> {
-  // anthropic (claude + pi minds) and xai (pi minds only — its OAuth provider is
-  // daemon-registered, so minds consume the rotated token as an api_key).
-  if (provider !== "anthropic" && provider !== "xai") return;
+  // xai's OAuth provider is daemon-registered, so pi minds consume the rotated token
+  // as an api_key.
+  if (provider !== "anthropic" && provider !== "openai-codex" && provider !== "xai") return;
 
   const getOauth = deps.getOauth ?? (() => getAiConfig()?.providers[provider]?.oauth);
   const oauth = getOauth();
@@ -276,10 +327,17 @@ export async function syncProviderToMinds(provider: string, deps: SyncDeps = {})
 
       if (template === "pi") {
         if (await piUsesProvider(dir, baseName, provider)) {
-          await writePiProviderKey(dir, baseName, provider, oauth.access);
+          // The same shape injectPiProviderCredentials gives the mind at spawn.
+          if (provider === "openai-codex") {
+            await writePiProviderOAuth(dir, baseName, provider, oauth);
+          } else {
+            await writePiProviderKey(dir, baseName, provider, oauth.access);
+          }
         }
       } else if (provider === "anthropic" && (template === "claude" || !template)) {
         await writeClaudeCredentials(dir, baseName, oauth);
+      } else if (provider === "openai-codex" && template === "codex") {
+        await writeCodexCredentials(dir, baseName, oauth);
       }
     } catch (err) {
       // A desync leaves this mind on a stale token → its next model call auth-fails

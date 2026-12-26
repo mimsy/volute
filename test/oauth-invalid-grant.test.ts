@@ -51,6 +51,7 @@ describe("isInvalidGrant", () => {
       isInvalidGrant(new Error("wrapped", { cause: new Error("error: invalid_grant") })),
       true,
     );
+    assert.equal(isInvalidGrant(new Error('(401): {"code":"refresh_token_invalidated"}')), true);
     assert.equal(isInvalidGrant(new TypeError("fetch failed")), false);
     assert.equal(isInvalidGrant(new Error("HTTP 503; body=upstream unavailable")), false);
   });

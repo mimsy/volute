@@ -18,6 +18,7 @@ import { publish as publishMindEvent } from "../events/mind-events.js";
 import { getPrompt } from "../prompts.js";
 import { mindHistory } from "../schema.js";
 import log from "../util/logger.js";
+import { noteTurnAuthFailure } from "./credential-sync.js";
 import { classify } from "./error-classify.js";
 import { ManagerNotReadyError } from "./manager-not-ready.js";
 import { isProcessLive } from "./mind-manager.js";
@@ -495,6 +496,12 @@ export async function handleMindEvent(
     // Nudge connected web clients to refresh mind status so chat surfaces the
     // failure immediately (#574).
     broadcast({ type: "mind_error", mind, summary: detail });
+    if (reason === "auth_error") {
+      // Not awaited: it may call the provider's token endpoint, and the turn is over.
+      noteTurnAuthFailure(mind, event.content ?? "").catch((err) =>
+        llog.error(`failed to handle rejected credentials for ${mind}`, log.errorData(err)),
+      );
+    }
   }
 
   if (done) {
