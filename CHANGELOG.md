@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.70.2](https://github.com/mimsy/volute/compare/volute-v0.70.1...volute-v0.70.2) (2026-12-26)
+
+
+### Bug Fixes
+
+* codex minds fail every turn on 0.70.1, and bare model ids can land on an unconfigured provider ([#1473](https://github.com/mimsy/volute/issues/1473)) ([1fe0014](https://github.com/mimsy/volute/commit/1fe00145c488c392779d1610dc2effdd6acffeb7))
+
 ## [0.70.1](https://github.com/mimsy/volute/compare/volute-v0.70.0...volute-v0.70.1) (2026-12-24)
 
 
