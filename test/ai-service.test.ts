@@ -20,6 +20,7 @@ import {
   removeProviderConfig,
   resolveApiKey,
   resolveOAuthCredentials,
+  resolveTemplate,
   saveProviderConfig,
   setEnabledModels,
   unqualifyModelId,
@@ -352,6 +353,19 @@ describe("findModel provider-qualified resolution", () => {
     const found = findModel(builtin.id);
     assert.ok(found);
     assert.equal(found.id, builtin.id);
+  });
+
+  it("resolves a bare id to the provider the host set up, not the first that serves it", async () => {
+    // A Codex spirit's bare model came back as azure's, on pi, with no credentials.
+    removeAiConfig();
+    const unconfigured = findModel("gpt-6-luna");
+    assert.ok(unconfigured);
+    assert.notEqual(unconfigured.provider, "openai-codex");
+
+    saveProviderConfig("openai-codex", { apiKey: "test" });
+    assert.equal(qualifyModelId("gpt-6-luna"), "openai-codex:gpt-6-luna");
+    assert.equal(await resolveTemplate("gpt-6-luna"), "codex");
+    removeAiConfig();
   });
 });
 

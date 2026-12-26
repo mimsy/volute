@@ -843,8 +843,14 @@ export function findModel(modelId: string): Model<Api> | undefined {
     }
     return undefined;
   }
-  // Bare id (legacy / fallback): exact built-in match against the catalog
-  // (built-in always wins).
+  // Bare id: several providers can serve the same one, so a provider the host set up
+  // comes before the catalog's order, which would pick one with no credentials.
+  const providers = getAiConfig()?.providers ?? {};
+  for (const provider of [...getBuiltinProviders(), ANTIGRAVITY_PROVIDER_ID]) {
+    const model = provider in providers ? findModel(`${provider}:${modelId}`) : undefined;
+    if (model) return model;
+  }
+  // Otherwise an exact built-in match against the catalog (built-in always wins).
   for (const provider of getBuiltinProviders()) {
     const model = getBuiltinModel(provider as never, modelId as never);
     if (model) return model as Model<Api>;
