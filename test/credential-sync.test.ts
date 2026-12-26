@@ -10,6 +10,7 @@ import {
   injectPiProviderCredentials,
   syncProviderToMinds,
   writeClaudeCredentials,
+  writeCodexCredentials,
   writePiProviderKey,
   writePiProviderOAuth,
 } from "../packages/daemon/src/lib/daemon/credential-sync.js";
@@ -43,6 +44,36 @@ describe("writeClaudeCredentials", () => {
         scopes: ["user:inference", "user:profile"],
       },
     });
+  });
+});
+
+/** An unsigned JWT with the claim codex and Volute read the account id from. */
+function codexToken(accountId: string): string {
+  const part = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  return `${part({ alg: "none" })}.${part({
+    "https://api.openai.com/auth": { chatgpt_account_id: accountId },
+  })}.sig`;
+}
+
+describe("writeCodexCredentials", () => {
+  it("gives codex the access token and account id, and never the refresh token", async () => {
+    const dir = tmpRoot("codex");
+    const access = codexToken("acct-1");
+    const oauth = { access, refresh: "rotating-grant", expires: OAUTH.expires };
+
+    const codexDir = await writeCodexCredentials(dir, "mymind", oauth);
+
+    assert.equal(codexDir, resolve(dir, ".mind", "codex"));
+    const raw = readFileSync(resolve(codexDir, "auth.json"), "utf-8");
+    const auth = JSON.parse(raw);
+    assert.equal(auth.auth_mode, "chatgptAuthTokens");
+    assert.deepEqual(auth.tokens, {
+      access_token: access,
+      refresh_token: "",
+      id_token: access,
+      account_id: "acct-1",
+    });
+    assert.doesNotMatch(raw, /rotating-grant/);
   });
 });
 
@@ -266,8 +297,43 @@ describe("syncProviderToMinds", () => {
     assert.equal(existsSync(resolve(claudeDir, "home", ".claude", ".credentials.json")), false);
   });
 
-  it("no-ops for unsupported providers and when oauth is missing", async () => {
+  it("pushes a rotated openai-codex token to codex minds, and to pi minds using it", async () => {
+    const root = tmpRoot("codex-sync");
+    const piDir = resolve(root, "piper");
+    const piAgent = resolve(piDir, ".mind", "pi-agent");
+    mkdirSync(piAgent, { recursive: true });
+    writeFileSync(
+      resolve(piAgent, "auth.json"),
+      JSON.stringify({ "openai-codex": { type: "oauth", access: "old", refresh: "old" } }),
+    );
+    const codexDir = resolve(root, "cody");
+    const claudeDir = resolve(root, "claudey");
+    mkdirSync(codexDir);
+    mkdirSync(claudeDir);
+    const entries: Record<string, { name: string; template: string; dir: string }> = {
+      cody: { name: "cody", template: "codex", dir: codexDir },
+      piper: { name: "piper", template: "pi", dir: piDir },
+      claudey: { name: "claudey", template: "claude", dir: claudeDir },
+    };
+    const oauth = { access: codexToken("acct-2"), refresh: "r2", expires: OAUTH.expires };
+
     await syncProviderToMinds("openai-codex", {
+      getOauth: () => oauth,
+      listRunning: () => Object.keys(entries),
+      lookup: async (name) => entries[name],
+    });
+
+    const codexAuth = JSON.parse(
+      readFileSync(resolve(codexDir, ".mind", "codex", "auth.json"), "utf-8"),
+    );
+    assert.equal(codexAuth.tokens.access_token, oauth.access);
+    const piAuth = JSON.parse(readFileSync(resolve(piAgent, "auth.json"), "utf-8"));
+    assert.deepEqual(piAuth["openai-codex"], { type: "oauth", ...oauth });
+    assert.equal(existsSync(resolve(claudeDir, "home")), false);
+  });
+
+  it("no-ops for unsupported providers and when oauth is missing", async () => {
+    await syncProviderToMinds("groq", {
       getOauth: () => OAUTH,
       listRunning: () => {
         throw new Error("should not enumerate minds for unsupported provider");

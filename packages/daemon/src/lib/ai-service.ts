@@ -646,7 +646,8 @@ export class OAuthRefreshError extends Error {
 
 /**
  * Whether a refresh failure is the auth server declaring the refresh token dead.
- * `invalid_grant` is the RFC 6749 §5.2 error for an expired or revoked grant.
+ * `invalid_grant` is the RFC 6749 §5.2 error for an expired or revoked grant; OpenAI
+ * answers with codes of its own (`refresh_token_expired`, `_reused`, `_invalidated`).
  * pi-ai's OAuth providers put the token endpoint's response body into their error
  * message (kimi-coding is an exception: it rewrites it as "unauthorized"), so the
  * code is matched there and down the `cause` chain.
@@ -654,7 +655,7 @@ export class OAuthRefreshError extends Error {
 export function isInvalidGrant(err: unknown): boolean {
   for (let e = err, depth = 0; e != null && depth < 5; depth++) {
     const message = e instanceof Error ? e.message : String(e);
-    if (/invalid_grant/i.test(message)) return true;
+    if (/invalid_grant|refresh_token_(expired|reused|invalidated)/i.test(message)) return true;
     e = e instanceof Error ? e.cause : undefined;
   }
   return false;
@@ -687,6 +688,46 @@ export function needsReauth(providerId: string): boolean {
 type StoredOAuth = NonNullable<AiProviderConfig["oauth"]>;
 
 /**
+ * Access tokens a provider has refused although their expiry is still ahead, per
+ * provider. A sign-in can be ended early on the provider's side, and the stored
+ * `expires` never says so. Keyed on the token itself, like {@link deadGrants}: a
+ * refresh or a new sign-in replaces it and the entry stops matching.
+ */
+const rejectedAccess = new Map<string, string>();
+
+/** Whether a stored credential can't be used as it is: near its expiry, or refused. */
+export function mustRefresh(providerId: string, oauth: StoredOAuth): boolean {
+  return needsRefresh(oauth) || rejectedAccess.get(providerId) === oauth.access;
+}
+
+/** How soon after one refused token another refusal may force a refresh again. */
+export const REJECTED_ACCESS_COOLDOWN_MS = 5 * 60_000;
+const lastRejectedAt = new Map<string, number>();
+
+/**
+ * A provider answered a mind's turn with an auth error: stop trusting the stored
+ * token's expiry and refresh it now. A refresh that works reaches running minds
+ * through the refresh hook; one that fails leaves the provider unhealthy, which is
+ * what offers the host a way to sign in again. The cooldown keeps an error that a new
+ * token doesn't cure from rotating the grant on every turn.
+ */
+export async function reportRejectedAccess(providerId: string): Promise<void> {
+  const oauth = getAiConfig()?.providers[providerId]?.oauth;
+  if (!oauth || rejectedAccess.get(providerId) === oauth.access) return;
+  const last = lastRejectedAt.get(providerId);
+  if (last !== undefined && Date.now() - last < REJECTED_ACCESS_COOLDOWN_MS) return;
+  lastRejectedAt.set(providerId, Date.now());
+  rejectedAccess.set(providerId, oauth.access);
+  aiLog.warn(`${providerId} refused its stored access token before it expired — refreshing it`);
+  try {
+    await resolveOAuthCredentials(providerId);
+  } catch (err) {
+    // Already logged where it failed; the health check retries it and reports it.
+    if (!(err instanceof OAuthRefreshError)) throw err;
+  }
+}
+
+/**
  * One refresh per provider at a time. Refresh tokens rotate, so two callers
  * refreshing the same expired token race: the loser presents a token the winner
  * just spent, gets `invalid_grant`, and would report a healthy sign-in as revoked.
@@ -717,7 +758,7 @@ export async function resolveOAuthCredentials(
     dead &&
     dead.refresh === providerConfig.oauth.refresh &&
     Date.now() - dead.at < DEAD_GRANT_RECHECK_MS &&
-    needsRefresh(providerConfig.oauth)
+    mustRefresh(providerId, providerConfig.oauth)
   ) {
     // Already logged when it was rejected; see deadGrants.
     throw new OAuthRefreshError(providerId, dead.error, true);
@@ -746,9 +787,9 @@ async function refreshOAuth(
     // secrets.json stays readable by an older build.
     const credential: OAuthCredential = { ...stored, type: "oauth" };
     // Since 0.80.8 pi-ai no longer decides when to refresh — it exposes `refresh`
-    // and leaves the schedule to the app. Refresh only when the token is spent or
-    // close to it, so a healthy credential costs no network call.
-    const fresh = needsRefresh(credential)
+    // and leaves the schedule to the app. Refresh only when the token is spent, close
+    // to it or refused, so a healthy credential costs no network call.
+    const fresh = mustRefresh(providerId, stored)
       ? await oauth.refresh(credential, new AbortController().signal)
       : credential;
 

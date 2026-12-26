@@ -14,7 +14,7 @@ import {
   getCustomModels,
   getEnabledModels,
   isAiConfigured,
-  needsRefresh,
+  mustRefresh,
   OAuthRefreshError,
   providerOAuth,
   removeAiConfig,
@@ -1051,6 +1051,7 @@ function cleanupOAuthFlows() {
 const PROVIDER_TEMPLATES: Record<string, (t: string | undefined) => boolean> = {
   anthropic: (t) => !t || t === "claude",
   antigravity: (t) => t === "antigravity",
+  "openai-codex": (t) => t === "codex",
 };
 
 async function restartMindsForProvider(provider: string): Promise<void> {
@@ -1107,7 +1108,7 @@ export async function refreshApiKeyCache(): Promise<void> {
     // Skip non-OAuth providers — API keys and env vars don't expire
     if (!providerConfig?.oauth) continue;
 
-    if (!needsRefresh(providerConfig.oauth) && getCachedApiKey(provider)) {
+    if (!mustRefresh(provider, providerConfig.oauth) && getCachedApiKey(provider)) {
       // Token not near expiry and cached — mark healthy if not already tracked
       if (!oauthHealth.has(provider)) oauthHealth.set(provider, { healthy: true });
       continue;
