@@ -90,7 +90,7 @@
   },
   "devDependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.353",
-    "@biomejs/biome": "2.6.11",
+    "@biomejs/biome": "2.6.12",
     "@earendil-works/pi-coding-agent": "1.10.0",
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
     "@types/adm-zip": "^0.6.0",
